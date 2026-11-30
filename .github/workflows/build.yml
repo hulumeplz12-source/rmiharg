@@ -21,12 +21,20 @@ jobs:
 
       - name: Download OpenOrbis toolchain
         run: |
-          git lfs install
-          git clone --depth=1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git $HOME/OpenOrbis
-          cd $HOME/OpenOrbis && git lfs pull
-          echo OO_PS4_TOOLCHAIN=$HOME/OpenOrbis >> $GITHUB_ENV
-          find $HOME/OpenOrbis -type f -name "create-fself" -o -name "create-lib" | xargs chmod +x 2>/dev/null || true
-          find $HOME/OpenOrbis/bin -type f | xargs chmod +x 2>/dev/null || true
+          # Use the official release zip — it ships the stub .a files directly
+          OO_VER=$(curl -sSL https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest \
+            | grep '"tag_name"' | head -1 | sed 's/.*"tag_name": *"\([^"]*\)".*/\1/')
+          echo "OpenOrbis latest release: $OO_VER"
+          mkdir -p $HOME/OpenOrbis
+          curl -sSL "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/${OO_VER}/OpenOrbis-PS4-Toolchain.zip" \
+            -o /tmp/oo.zip
+          unzip -q /tmp/oo.zip -d $HOME/OpenOrbis
+          # The zip may unpack into a subdirectory — find the root that has 'bin' and 'lib'
+          OO_ROOT=$(find $HOME/OpenOrbis -maxdepth 2 -type d -name "bin" | head -1 | xargs dirname)
+          echo "OO_PS4_TOOLCHAIN=$OO_ROOT" >> $GITHUB_ENV
+          echo "OpenOrbis root: $OO_ROOT"
+          find "$OO_ROOT/lib" -name "*.a" | head -20
+          find "$OO_ROOT/bin" -type f | xargs chmod +x 2>/dev/null || true
 
       - name: Clone and build GoldHEN Plugins SDK
         run: |
