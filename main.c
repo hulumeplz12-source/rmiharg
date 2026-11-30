@@ -93,7 +93,10 @@ static struct { uint64_t fn, self; } g_pe_ring[PE_RING];
 static volatile uint32_t g_pe_ri = 0, g_pe_ctr = 1;
 
 // build-specific addresses (eboot.bin, fixed module addresses). Regen: dump_objects.bat + probe_live.bat, see notes/fn_findings.txt
-#define A_PROCESSEVENT      0xAB778ULL     // UObject::ProcessEvent - updated from dump
+/* ProcessEvent: 0xAB778 is the eboot.bin FILE OFFSET; at runtime the eboot text maps at 0x400000.
+ * Absolute runtime address = eboot base + file offset = 0x400000 + 0xAB778 = 0x4AB778.
+ * A_GOBJECTS/A_GENGINE_A are already absolute addresses from the dump (they live in BSS above 0x1C000000). */
+#define A_PROCESSEVENT      0x4AB778ULL    // UObject::ProcessEvent (eboot base 0x400000 + offset 0xAB778)
 #define A_GENGINE_A         0x1C14F058ULL  // GEngine - updated from dump
 #define A_GENGINE_B         0x1C14F058ULL  // GEngine (same, dump has one value)
 /* A_CLS_* absolute class addresses are build-specific and not in the community dump.
@@ -7671,6 +7674,13 @@ static void pe_hook(void *self, void *fn, void *params) {
 
 static int install_hook(void) {
     logf_("hook: installing (target %lx)", A_PROCESSEVENT);
+    /* Safety: verify the target address is readable before passing it to hde64_disasm inside
+     * Detour_DetourFunction. An unreadable address causes a hard fault (CE-34878-0) rather than
+     * a clean error return. This guard makes the hook fail gracefully if the address is wrong. */
+    if (!readable(A_PROCESSEVENT, 16)) {
+        logf_("hook: ProcessEvent at %lx is NOT readable — wrong address or eboot not mapped yet", A_PROCESSEVENT);
+        return -1;
+    }
     Detour_Construct(&g_det, DetourMode_x64);
     g_stub = Detour_DetourFunction(&g_det, A_PROCESSEVENT, (void *)&pe_hook);
     if (!g_stub) return -1;
