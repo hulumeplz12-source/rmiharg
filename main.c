@@ -14,8 +14,8 @@
 #include "plugin_common.h"
 #include "imgui_integration.h"
 
-attr_public const char *g_pluginName = "fn_chests";
-attr_public const char *g_pluginDesc = "Fortnite FortCheatManager caller (private server)";
+attr_public const char *g_pluginName = "RMiHARG";
+attr_public const char *g_pluginDesc = "RMiHARG — Fortnite overlay plugin";
 attr_public const char *g_pluginAuth = "B33";
 #define BUILD_VER "v133"
 #define BUILD_TAG "BUILD-V133 (smooth ESP: learned level actor walk, 100 Hz positions, nearest-only drawing)"
@@ -8537,7 +8537,10 @@ static void pad_tick(void) {
     uint32_t b = d.buttons & mask;                         // exact match: L1+R1+R3 must not also fire L1+R1
     for (size_t i = 0; i < NFNS; i++) {
         uint32_t c = FNS[i].pad_combo;
-        if (c && b == c && prev != c && (!g_menu || FNS[i].sp == 14)) request(&FNS[i]);
+        // sp==14 is the menu toggle — safe to run on any thread even without ProcessEvent hooked.
+        // All other game-side commands require g_hooked (they touch game objects via run_cmd, which can crash).
+        int is_menu = (FNS[i].sp == 14);
+        if (c && b == c && prev != c && (!g_menu || is_menu) && (is_menu || ld(&g_hooked))) request(&FNS[i]);
     }
     prev = b;
 }
@@ -8548,6 +8551,9 @@ static void *worker_thread(void *arg) {
     int hooked_try = 0, checks = 0;
     for (;;) {
         sceKernelUsleep(PAD_POLL_MS * 1000);
+        // Always poll the pad first — menu toggle (sp==14) must work even before ProcessEvent is hooked
+        // and even during the boot-wait period before install_hook() is attempted.
+        pad_tick();
         if (!hooked_try && now_ms() >= next) {
             // v128: the layout gate belongs here, when GObjects and the code are definitely mapped. Retry a
             // few times because a slow boot may still be initialising; refuse only if it never appears.
@@ -8578,7 +8584,6 @@ static void *worker_thread(void *arg) {
             if (r == 0) { st(&g_hooked, 1); logf_("ProcessEvent hooked (stub %p)", g_stub); }
             else logf_("hook failed, pad/socket commands would run on their own thread (can crash): disabled");
         }
-        if (ld(&g_hooked)) pad_tick();
     }
     return 0;
 }
