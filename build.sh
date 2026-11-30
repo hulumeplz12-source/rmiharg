@@ -84,7 +84,7 @@ if [ "$1" = "owner" ]; then
       $LIBS -o build/RMiHARG.elf
     rm -f build/RMiHARG.oelf build/RMiHARG.prx
     $T/bin/linux/create-fself -in=build/RMiHARG.elf -out=build/RMiHARG.oelf \
-      --lib=build/RMiHARG.prx --paid 0x3800000000000011
+      --lib=build/RMiHARG.prx --paid 0x3800000000000010
     echo "=== OWNER build done ==="
     ls -la build/RMiHARG.prx
 else
@@ -113,7 +113,7 @@ else
       $LIBS -o build/RMiHARG-public.elf
     rm -f build/RMiHARG-public.oelf build/RMiHARG-public.prx
     $T/bin/linux/create-fself -in=build/RMiHARG-public.elf -out=build/RMiHARG-public.oelf \
-      --lib=build/RMiHARG-public.prx --paid 0x3800000000000011
+      --lib=build/RMiHARG-public.prx --paid 0x3800000000000010
     echo "=== PUBLIC build done ==="
     ls -la build/RMiHARG-public.prx
 fi
