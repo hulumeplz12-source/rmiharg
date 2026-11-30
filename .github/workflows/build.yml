@@ -19,7 +19,13 @@ jobs:
       - name: Install build tools
         run: |
           apt-get update -qq
-          apt-get install -y -qq make git lld
+          apt-get install -y -qq make git lld llvm
+          # llvm-ar may be versioned (llvm-ar-14 etc) — symlink to plain name if needed
+          if ! command -v llvm-ar >/dev/null 2>&1; then
+            LLVM_AR=$(find /usr/bin -name "llvm-ar*" | sort | tail -1)
+            [ -n "$LLVM_AR" ] && ln -sf "$LLVM_AR" /usr/bin/llvm-ar
+          fi
+          llvm-ar --version
 
       - name: Confirm toolchain
         run: |
