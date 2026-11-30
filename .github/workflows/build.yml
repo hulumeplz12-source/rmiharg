@@ -31,7 +31,11 @@ jobs:
             echo "Building create-fself from source..."
             apt-get install -y -qq golang
             git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself-src
-            cd /tmp/create-fself-src/cmd/create-fself && GO111MODULE=on go build -o "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" .
+            cd /tmp/create-fself-src/cmd/create-fself
+            # go.mod has Windows replace directives that break Linux builds — strip them
+            grep -v "^replace" go.mod > go.mod.fixed && mv go.mod.fixed go.mod
+            GO111MODULE=on go mod download
+            GO111MODULE=on go build -o "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" .
             chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
           fi
           "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" --version 2>&1 || echo "create-fself ready"
