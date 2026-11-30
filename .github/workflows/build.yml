@@ -10,12 +10,14 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     steps:
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache: false
+
       - name: Build create-fself and clone GoldHEN SDK
         run: |
-          # Install Go
-          curl -fsSL -o /tmp/go.tar.gz https://go.dev/dl/go1.21.13.linux-amd64.tar.gz
-          tar -C /usr/local -xzf /tmp/go.tar.gz
-          export PATH="/usr/local/go/bin:$PATH"
           go version
 
           # Build create-fself from source
