@@ -4,6 +4,25 @@
 // Thanks to OSM
 // https://github.com/OSM-Made/PS4-Notify/blob/c6d259bc5bd4aa519f5b0ce4f5e27ef7cb01ffdd/Notify.cpp
 
+/* SDK v0.5.1 compat: OrbisNotificationRequest may not be declared in the
+   toolchain headers at this version. Define the struct ourselves — the
+   kernel ABI is fixed regardless of what the SDK header calls it. */
+#ifndef OrbisNotificationRequest
+typedef enum { NotificationRequest = 0 } OrbisNotificationRequestType;
+typedef struct {
+    OrbisNotificationRequestType type;
+    int unk1;
+    int unk2;
+    int unk3;
+    int useIconImageUri;
+    int targetId;
+    char message[1024];
+    char unk4[1024];
+    char iconUri[1024];
+    char unk5[1024];
+} OrbisNotificationRequest;
+#endif
+
 // For pre formatted strings
 void NotifyStatic(const char* IconUri, const char* text) {
     OrbisNotificationRequest Buffer;
