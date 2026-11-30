@@ -18,8 +18,12 @@ jobs:
 
       - name: Install build tools
         run: |
-          apt-get update -qq
-          apt-get install -y -qq make git lld llvm wget
+          # apt-get update can fail if the Ubuntu mirror is down — use cached packages if so
+          apt-get update -qq || true
+          # install only what isn't already present; ignore failures for packages already in the image
+          for pkg in make git lld llvm wget; do
+            command -v $pkg >/dev/null 2>&1 || apt-get install -y -qq $pkg || true
+          done
           # llvm-ar may be versioned (llvm-ar-14 etc) — symlink to plain name if needed
           if ! command -v llvm-ar >/dev/null 2>&1; then
             LLVM_AR=$(find /usr/bin -name "llvm-ar*" | sort | tail -1)
