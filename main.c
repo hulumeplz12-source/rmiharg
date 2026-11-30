@@ -7681,6 +7681,14 @@ static int install_hook(void) {
         logf_("hook: ProcessEvent at %lx is NOT readable — wrong address or eboot not mapped yet", A_PROCESSEVENT);
         return -1;
     }
+    /* Dump the bytes at the target so we can verify it's a valid function prologue */
+    { const uint8_t *p = (const uint8_t *)A_PROCESSEVENT;
+      logf_("hook: bytes at %lx: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+            A_PROCESSEVENT, p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]); }
+    /* Also dump the mapping region so we know the actual eboot base */
+    { void *st = 0, *en = 0; int prot = 0;
+      sceKernelQueryMemoryProtection((void *)A_PROCESSEVENT, &st, &en, &prot);
+      logf_("hook: mapping region %p-%p prot=%x", st, en, prot); }
     Detour_Construct(&g_det, DetourMode_x64);
     g_stub = Detour_DetourFunction(&g_det, A_PROCESSEVENT, (void *)&pe_hook);
     if (!g_stub) return -1;
