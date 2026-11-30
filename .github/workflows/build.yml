@@ -19,13 +19,21 @@ jobs:
       - name: Install build tools
         run: |
           apt-get update -qq
-          apt-get install -y -qq make git lld llvm
+          apt-get install -y -qq make git lld llvm wget
           # llvm-ar may be versioned (llvm-ar-14 etc) — symlink to plain name if needed
           if ! command -v llvm-ar >/dev/null 2>&1; then
             LLVM_AR=$(find /usr/bin -name "llvm-ar*" | sort | tail -1)
             [ -n "$LLVM_AR" ] && ln -sf "$LLVM_AR" /usr/bin/llvm-ar
           fi
           llvm-ar --version
+          # create-fself is not in the Docker image — fetch the standalone binary from OpenOrbis releases
+          if [ ! -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" ]; then
+            echo "Downloading create-fself..."
+            wget -q -O "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" \
+              "https://github.com/OpenOrbis/create-fself/releases/download/v0.5.1/linux-create-fself"
+            chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
+          fi
+          "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" --version || echo "create-fself installed"
 
       - name: Confirm toolchain
         run: |
