@@ -16,7 +16,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld wget unzip git make \
+          sudo apt-get install -y clang lld llvm wget unzip git make \
             gcc-multilib libc6-dev-i386
 
       - name: Download OpenOrbis toolchain
@@ -30,14 +30,4 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git $HOME/GoldHEN_SDK
           cd $HOME/GoldHEN_SDK && make
-          echo "GOLDHEN_SDK=$HOME/GoldHEN_SDK" >> $GITHUB_ENV
-
-      - name: Build PRX
-        run: |
-          chmod +x build.sh
-          ./build.sh owner
-
-      - name: Upload PRX artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: R
+          echo "
