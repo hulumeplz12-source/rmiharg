@@ -22,7 +22,8 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git $HOME/OpenOrbis
           echo "OO_PS4_TOOLCHAIN=$HOME/OpenOrbis" >> $GITHUB_ENV
-          chmod +x $HOME/OpenOrbis/bin/linux/*
+          find $HOME/OpenOrbis -type f -name "create-fself" -o -name "create-lib" | xargs chmod +x 2>/dev/null || true
+          find $HOME/OpenOrbis/bin -type f | xargs chmod +x 2>/dev/null || true
 
       - name: Clone and build GoldHEN Plugins SDK
         run: |
