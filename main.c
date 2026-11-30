@@ -7947,39 +7947,77 @@ static int install_hook(void) {
         logf_("hook: hardcoded address not readable, running scanner");
     }
 
-    /* If hardcoded address failed prologue check, scan entire eboot text segment.
-     * Try Detour on each prologue candidate; stop at first success. */
+    /* If hardcoded address failed prologue check, discover ProcessEvent via the
+     * UObject vtable.  GEngine is a live UObject at a known global pointer; its
+     * vtable is at GEngine[0].  ProcessEvent sits at a fixed slot in the UE4
+     * vtable — slot 55 (0x1B8) in most UE4.19-4.22 builds.  We probe a range of
+     * candidate slots, log what we find, pick the one whose address:
+     *   (a) lies inside the eboot text (0x400000–0xEE30000),
+     *   (b) is not the eboot entry point (0x400020),
+     *   (c) starts with a recognised function prologue byte.
+     * We log every candidate address so the right slot can be identified offline
+     * if none passes the filter on this run. */
     if (!target) {
         const uint64_t eboot_base = 0x400000ULL;
         const uint64_t eboot_end  = 0xEE30000ULL;
-        uint64_t scan_start = eboot_base;
-        uint64_t scan_end   = eboot_end;
 
-        logf_("hook: scanning full eboot %lx–%lx for ProcessEvent prologue", scan_start, scan_end);
-        int logged = 0, tried = 0;
-        for (uint64_t addr = scan_start; addr < scan_end && !target; addr += SCAN_ALIGN) {
-            if (!readable(addr, 16)) continue;
-            const uint8_t *p = (const uint8_t *)addr;
-            if (is_bad_byte(p[0])) continue;
-            if (!is_prologue(p))   continue;
-            if (logged < SCAN_MAX_LOG) {
+        /* Read GEngine live pointer */
+        uint64_t geng = readable(A_GENGINE_A, 8) ? rd64(A_GENGINE_A) : 0;
+        logf_("hook: vtable hunt: GEngine ptr %lx", geng);
+
+        if (plausible(geng) && readable(geng, 8)) {
+            uint64_t vtbl = rd64(geng);   /* vtable pointer at object[0] */
+            logf_("hook: vtable hunt: vtbl %lx", vtbl);
+
+            if (plausible(vtbl) && readable(vtbl, 8)) {
+                /* Probe slots 48–80 (offsets 0x180–0x280); log each slot address */
+                for (int slot = 48; slot <= 80 && !target; slot++) {
+                    uint64_t off  = (uint64_t)slot * 8;
+                    if (!readable(vtbl + off, 8)) continue;
+                    uint64_t fn   = rd64(vtbl + off);
+                    int in_eboot  = fn >= eboot_base && fn < eboot_end;
+                    int is_entry  = fn == 0x400020ULL;  /* eboot entry — skip */
+                    const uint8_t *p = (in_eboot && !is_entry && readable(fn, 16))
+                                     ? (const uint8_t *)fn : NULL;
+                    int good_prolog = p && !is_bad_byte(p[0]) && is_prologue(p);
+
+                    logf_("hook: vtbl[%d] = %lx  in_eboot=%d prologue=%d  bytes: %02x %02x %02x %02x %02x %02x %02x %02x",
+                          slot, fn, in_eboot, good_prolog,
+                          p ? p[0]:0, p ? p[1]:0, p ? p[2]:0, p ? p[3]:0,
+                          p ? p[4]:0, p ? p[5]:0, p ? p[6]:0, p ? p[7]:0);
+
+                    if (good_prolog && !is_entry) {
+                        target = fn;
+                        logf_("hook: vtable slot %d → ProcessEvent candidate %lx", slot, fn);
+                    }
+                }
+                if (!target)
+                    logf_("hook: vtable hunt: no candidate in slots 48–80 passed filter");
+            } else {
+                logf_("hook: vtable hunt: vtbl %lx not readable", vtbl);
+            }
+        } else {
+            logf_("hook: vtable hunt: GEngine not plausible (%lx)", geng);
+        }
+
+        /* Last-resort: scan full eboot segment and log first 64 prologue addresses
+         * (do NOT try to detour them all — Detour succeeds on any function). */
+        if (!target) {
+            logf_("hook: falling back to full-eboot prologue log (no auto-hook)");
+            int logged = 0;
+            for (uint64_t addr = eboot_base; addr < eboot_end && logged < 64; addr += SCAN_ALIGN) {
+                if (!readable(addr, 16)) continue;
+                const uint8_t *p = (const uint8_t *)addr;
+                if (is_bad_byte(p[0]) || !is_prologue(p)) continue;
+                if (addr == 0x400020ULL) { logged++; continue; } /* skip entry */
                 logf_("scan: %lx: %02x %02x %02x %02x  %02x %02x %02x %02x  %02x %02x %02x %02x  %02x %02x %02x %02x",
                       addr,
                       p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],
                       p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]);
+                logged++;
             }
-            logged++;
-            /* Try detour on every candidate — first success is ProcessEvent */
-            Detour_Construct(&g_det, DetourMode_x64);
-            tried++;
-            void *stub = Detour_DetourFunction(&g_det, addr, (void *)&pe_hook);
-            if (stub) {
-                target  = addr;
-                g_stub  = stub;
-                logf_("hook: detour succeeded at %lx after %d tries (%d candidates logged)", addr, tried, logged);
-            }
+            logf_("hook: scan done: logged %d candidates (manual review needed)", logged);
         }
-        logf_("hook: scan done: %d candidates, tried %d detours, found=%lx", logged, tried, target);
         (void)scan_processevent_address; /* silence unused-function warning */
     }
 
