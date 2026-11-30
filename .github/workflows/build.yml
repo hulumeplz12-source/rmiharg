@@ -16,12 +16,14 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm wget unzip git make \
+          sudo apt-get install -y clang lld llvm wget unzip git git-lfs make \
             gcc-multilib libc6-dev-i386
 
       - name: Download OpenOrbis toolchain
         run: |
+          git lfs install
           git clone --depth=1 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git $HOME/OpenOrbis
+          cd $HOME/OpenOrbis && git lfs pull
           echo OO_PS4_TOOLCHAIN=$HOME/OpenOrbis >> $GITHUB_ENV
           find $HOME/OpenOrbis -type f -name "create-fself" -o -name "create-lib" | xargs chmod +x 2>/dev/null || true
           find $HOME/OpenOrbis/bin -type f | xargs chmod +x 2>/dev/null || true
