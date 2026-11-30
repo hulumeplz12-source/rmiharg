@@ -18,36 +18,48 @@ jobs:
 
       - name: Install build tools
         run: |
-          # apt-get update can fail if the Ubuntu mirror is down — tolerate it and use cached packages
-          apt-get update -qq 2>/dev/null || true
-          # Only install what is not already in the OpenOrbis image; suppress errors from broken mirror
-          apt-get install -y -qq --no-install-recommends git wget 2>/dev/null || true
-          # lld: prefer the versioned binary already in the image
+          # The OpenOrbis image is Ubuntu 20.04 with clang-10/lld-10 pre-installed.
+          # apt mirrors are often unreachable from GitHub Actions — never depend on them succeeding.
+
+          # --- ld.lld ---
           if ! command -v ld.lld >/dev/null 2>&1; then
-            LLD=$(find /usr/bin -name "ld.lld*" | sort | tail -1)
-            [ -n "$LLD" ] && ln -sf "$LLD" /usr/bin/ld.lld || apt-get install -y -qq lld 2>/dev/null || true
+            LLD=$(find /usr/bin -name "ld.lld*" 2>/dev/null | sort | tail -1)
+            [ -n "$LLD" ] && ln -sf "$LLD" /usr/bin/ld.lld
           fi
-          # llvm-ar: prefer the versioned binary already in the image
+
+          # --- llvm-ar (image has llvm-ar-10, not plain llvm-ar) ---
           if ! command -v llvm-ar >/dev/null 2>&1; then
-            LLVM_AR=$(find /usr/bin -name "llvm-ar*" | sort | tail -1)
-            [ -n "$LLVM_AR" ] && ln -sf "$LLVM_AR" /usr/bin/llvm-ar || apt-get install -y -qq llvm 2>/dev/null || true
+            LLVM_AR=$(find /usr/bin -name "llvm-ar*" 2>/dev/null | sort | tail -1)
+            if [ -n "$LLVM_AR" ]; then
+              ln -sf "$LLVM_AR" /usr/bin/llvm-ar
+            else
+              # Last resort: use system ar; GoldHEN SDK makefile accepts AR override
+              ln -sf /usr/bin/ar /usr/bin/llvm-ar || true
+            fi
           fi
+
+          # --- git: actions/checkout already ran, but clone steps still need git ---
+          if ! command -v git >/dev/null 2>&1; then
+            apt-get update -qq 2>/dev/null || true
+            apt-get install -y -qq --no-install-recommends git 2>/dev/null || true
+          fi
+
           echo "=== tool versions ==="
-          clang --version 2>/dev/null || echo "clang: not found"
-          ld.lld --version 2>/dev/null || echo "ld.lld: not found"
-          llvm-ar --version 2>/dev/null || echo "llvm-ar: not found (SDK make may fall back to ar)"
+          clang --version 2>/dev/null | head -1 || echo "clang: not found"
+          ld.lld --version 2>/dev/null | head -1 || echo "ld.lld: not found"
+          llvm-ar --version 2>/dev/null | head -1 || echo "llvm-ar: not found"
           git --version 2>/dev/null || echo "git: not found"
-          wget --version 2>/dev/null | head -1 || echo "wget: not found"
-          # create-fself is not in the Docker image — build it from source (requires Go 1.17+)
+          curl --version 2>/dev/null | head -1 || echo "curl: not found"
+
+          # --- create-fself: build from source using curl (curl is always in the image, wget is not) ---
           if [ ! -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" ]; then
-            echo "Installing Go 1.21 and building create-fself from source..."
-            wget -q -O /tmp/go.tar.gz https://go.dev/dl/go1.21.13.linux-amd64.tar.gz
+            echo "Building create-fself from source..."
+            curl -fsSL -o /tmp/go.tar.gz https://go.dev/dl/go1.21.13.linux-amd64.tar.gz
             tar -C /usr/local -xzf /tmp/go.tar.gz
             export PATH="/usr/local/go/bin:$PATH"
             go version
             git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself-src
             cd /tmp/create-fself-src/cmd/create-fself
-            # go.mod has Windows-style replace paths — rewrite with Linux relative paths
             printf 'module create-fself\n\ngo 1.17\n\nrequire (\n\tgithub.com/OpenOrbis/create-fself/pkg/fself v0.0.0-00010101000000-000000000000\n\tgithub.com/OpenOrbis/create-fself/pkg/oelf v0.0.0-00010101000000-000000000000\n)\n\nreplace (\n\tgithub.com/OpenOrbis/create-fself/pkg/fself => ../../pkg/fself\n\tgithub.com/OpenOrbis/create-fself/pkg/oelf => ../../pkg/oelf\n)\n' > go.mod
             go build -o "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" .
             chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
