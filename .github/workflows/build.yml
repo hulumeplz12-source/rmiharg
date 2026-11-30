@@ -30,6 +30,8 @@ jobs:
 
           # Clone GoldHEN Plugins SDK (we build it inside the OpenOrbis container)
           git clone --depth=1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git /tmp/GoldHEN_SDK
+          # Neither llvm-ar-10 nor GNU ar 2.34 support --format=bsd — strip it from the Makefile
+          sed -i 's/--format=bsd //g' /tmp/GoldHEN_SDK/Makefile
 
           # Package both for the next job
           mkdir -p /tmp/prep
@@ -95,7 +97,7 @@ jobs:
           cp -r /tmp/prep/GoldHEN_SDK /opt/GoldHEN_SDK
           # llvm-ar-10 doesn't support --format=bsd (added in LLVM 11).
           # Override AR to use GNU ar which does support it.
-          cd /opt/GoldHEN_SDK && make AR=ar
+          cd /opt/GoldHEN_SDK && make
           echo "GOLDHEN_SDK=/opt/GoldHEN_SDK" >> $GITHUB_ENV
 
       - name: Build PRX
