@@ -154,3 +154,64 @@ extern "C" void overlay_rect_filled(float x, float y, float w, float h, unsigned
     if (!g_imgui_ready) return;
     imgui_overlay_rect_filled(x, y, w, h, col, rounding);
 }
+
+// ---- infinity-parity overlay bridge wrappers ----
+
+extern "C" void overlay_begin(void)
+{
+    if (!g_imgui_ready) return;
+    imgui_overlay_begin();
+}
+
+extern "C" void overlay_flush(void)
+{
+    if (!g_imgui_ready) return;
+    imgui_overlay_flush();
+}
+
+extern "C" int overlay_active(void)
+{
+    return imgui_overlay_active();
+}
+
+extern "C" void overlay_poly(const float *pts, int count, unsigned int col, float thickness)
+{
+    if (!g_imgui_ready) return;
+    imgui_overlay_poly(pts, count, col, thickness);
+}
+
+extern "C" void overlay_crest_quad(float x0, float y0, float x1, float y1,
+                                    float x2, float y2, float x3, float y3,
+                                    unsigned int col)
+{
+    if (!g_imgui_ready) return;
+    imgui_overlay_crest_quad(x0, y0, x1, y1, x2, y2, x3, y3, col);
+}
+
+extern "C" void overlay_hud_image(float x, float y, float w, float h,
+                                   unsigned int col, float alpha)
+{
+    if (!g_imgui_ready) return;
+    imgui_overlay_hud_image(x, y, w, h, col, alpha);
+}
+
+extern "C" void overlay_glyph(float x, float y, unsigned int col, char glyph, float size)
+{
+    if (!g_imgui_ready) return;
+    imgui_overlay_glyph(x, y, col, glyph, size);
+}
+
+extern "C" void overlay_text_ex(float x, float y, unsigned int col, float font_size,
+                                 const char *fmt, ...)
+{
+    if (!g_imgui_ready) return;
+    char buf[512];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+    imgui_overlay_text_ex(x, y, col, font_size, "%s", buf);
+}
+
+extern "C" float overlay_text_width(const char *str)
+{
+    if (!g_imgui_ready || !str) return 0.f;
+    return imgui_overlay_text_width(str);
+}

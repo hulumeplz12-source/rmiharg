@@ -35,6 +35,21 @@ float fabsf(float x)  { return (float)fabs((double)x); }
 float atan2f(float y, float x) { return (float)atan2((double)y, (double)x); }
 float fmodf(float x, float y)  { return (float)fmod((double)x, (double)y); }
 
+/* ---- remainder(x,y) = x - n*y where n = round(x/y) (IEEE 754 remainder) ---- */
+/* infinity.prx uses remainder(); PS4 may not export it from stub — provide shim. */
+double remainder(double x, double y)
+{
+    if (y == 0.0) return x - x; /* NaN */
+    double q = x / y;
+    /* Round to nearest integer (round half to even) */
+    long n = (long)q;
+    double diff = q - (double)n;
+    if (diff > 0.5 || (diff == 0.5 && (n & 1))) n++;
+    else if (diff < -0.5 || (diff == -0.5 && (n & 1))) n--;
+    return x - (double)n * y;
+}
+float remainderf(float x, float y) { return (float)remainder((double)x, (double)y); }
+
 /* ---- log(x) — natural logarithm via log2 identity: ln(x) = log2(x)/log2(e)
  *      PS4 may not export log/pow/acos; implement them from first principles. ---- */
 

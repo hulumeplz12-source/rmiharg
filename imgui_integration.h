@@ -51,6 +51,20 @@ void overlay_circle(float cx, float cy, float radius, unsigned int col, int segm
 void overlay_rect(float x, float y, float w, float h, unsigned int col, float rounding, float thickness);
 void overlay_rect_filled(float x, float y, float w, float h, unsigned int col, float rounding);
 
+// ---- infinity-parity overlay bridge (identical signatures to infinity.prx exports) ----
+// Overlay frame bracket — call before / after all overlay draw calls each frame.
+void overlay_begin(void);
+void overlay_flush(void);
+int  overlay_active(void);   // returns 1 if overlay is live, 0 otherwise
+// Extended overlay primitives
+void overlay_poly(const float *pts, int count, unsigned int col, float thickness);
+void overlay_crest_quad(float x0, float y0, float x1, float y1,
+                        float x2, float y2, float x3, float y3, unsigned int col);
+void overlay_hud_image(float x, float y, float w, float h, unsigned int col, float alpha);
+void overlay_glyph(float x, float y, unsigned int col, char glyph, float size);
+void overlay_text_ex(float x, float y, unsigned int col, float font_size, const char *fmt, ...);
+float overlay_text_width(const char *str);
+
 // Framebuffer pointer — set by the VideoOut hook (imgui_fb_hook.h).
 // main.c can also set this directly if it already knows the surface address.
 extern void *g_imgui_fb_ptr;

@@ -322,6 +322,20 @@ void ImGui_PS4_RenderDrawData(ImDrawData *dd)
 // They push directly into the ImGui foreground draw list so they appear
 // on top of the menu and all other ImGui windows.
 
+// ---- ESP font handle (set by imgui_menu.cpp after atlas rebuild) ----
+static ImFont *s_esp_font = nullptr;
+
+void ImGui_PS4_SetEspFont(ImFont *font)
+{
+    s_esp_font = font;
+    // After font atlas rebuild, update the texture ID for the SW rasterizer
+    if (g_init) {
+        unsigned char *pixels; int fw, fh;
+        ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &fw, &fh);
+        ImGui::GetIO().Fonts->SetTexID((ImTextureID)(uintptr_t)1);
+    }
+}
+
 static ImDrawList *get_fg(void)
 {
     if (!g_init) return nullptr;
@@ -361,14 +375,15 @@ void imgui_overlay_text_outline(float x, float y, uint32_t col, const char *fmt,
 
 void imgui_overlay_esp_font(float x, float y, uint32_t col, const char *fmt, ...)
 {
-    // Identical to text_outline but uses a larger font when available.
-    // Falls back to default font on PS4 (single atlas).
+    // Uses s_esp_font (13px Bahnschrift) when set; falls back to default.
     ImDrawList *dl = get_fg(); if (!dl) return;
     char buf[512]; va_list ap; va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+    ImFont *font = s_esp_font ? s_esp_font : ImGui::GetFont();
+    float   sz   = font ? font->FontSize : 13.f;
     uint32_t shadow = (col & 0x00FFFFFF) | 0x80000000;
-    dl->AddText(ImVec2(x+1, y+1), abgr_to_imgui(shadow), buf);
-    dl->AddText(ImVec2(x, y), abgr_to_imgui(col), buf);
+    dl->AddText(font, sz, ImVec2(x+1, y+1), abgr_to_imgui(shadow), buf);
+    dl->AddText(font, sz, ImVec2(x,   y  ), abgr_to_imgui(col),    buf);
 }
 
 void imgui_overlay_line(float x1, float y1, float x2, float y2,
@@ -412,6 +427,102 @@ void imgui_overlay_rect_filled(float x, float y, float w, float h,
     ImDrawList *dl = get_fg(); if (!dl) return;
     dl->AddRectFilled(ImVec2(x, y), ImVec2(x+w, y+h),
                       abgr_to_imgui(col), rounding);
+}
+
+// ---- infinity-parity overlay primitives ----
+
+void imgui_overlay_poly(const float *pts, int count, uint32_t col, float thickness)
+{
+    ImDrawList *dl = get_fg(); if (!dl || count < 2) return;
+    ImVec2 verts[64];
+    if (count > 64) count = 64;
+    for (int i = 0; i < count; i++)
+        verts[i] = ImVec2(pts[i*2], pts[i*2+1]);
+    dl->AddPolyline(verts, count, abgr_to_imgui(col), ImDrawFlags_Closed, thickness);
+}
+
+void imgui_overlay_crest_quad(float x0, float y0, float x1, float y1,
+                               float x2, float y2, float x3, float y3,
+                               uint32_t col)
+{
+    // On the SW rasterizer there are no GPU textures.
+    // Draw as a filled quad using two triangles via AddImageQuad equivalent:
+    // We use the foreground draw list with a dummy white texture.
+    ImDrawList *dl = get_fg(); if (!dl) return;
+    ImU32 c = abgr_to_imgui(col);
+    // Push as two triangles
+    dl->AddTriangleFilled(ImVec2(x0,y0), ImVec2(x1,y1), ImVec2(x2,y2), c);
+    dl->AddTriangleFilled(ImVec2(x0,y0), ImVec2(x2,y2), ImVec2(x3,y3), c);
+}
+
+void imgui_overlay_hud_image(float x, float y, float w, float h,
+                              uint32_t col, float alpha)
+{
+    // No GPU textures on SW rasterizer — render as a tinted outlined rect
+    ImDrawList *dl = get_fg(); if (!dl) return;
+    uint32_t a = (uint32_t)(alpha * 255.f) & 0xFF;
+    uint32_t c = (col & 0x00FFFFFF) | (a << 24);
+    dl->AddRectFilled(ImVec2(x, y), ImVec2(x+w, y+h), abgr_to_imgui(c), 2.f);
+}
+
+void imgui_overlay_glyph(float x, float y, uint32_t col, char glyph, float size)
+{
+    ImDrawList *dl = get_fg(); if (!dl) return;
+    ImFont *font = s_esp_font ? s_esp_font : ImGui::GetFont();
+    if (!font) return;
+    char buf[2] = { glyph, 0 };
+    dl->AddText(font, size > 0.f ? size : font->FontSize, ImVec2(x, y),
+                abgr_to_imgui(col), buf);
+}
+
+void imgui_overlay_text_ex(float x, float y, uint32_t col, float font_size,
+                            const char *fmt, ...)
+{
+    ImDrawList *dl = get_fg(); if (!dl) return;
+    char buf[512]; va_list ap; va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
+    ImFont *font = s_esp_font ? s_esp_font : ImGui::GetFont();
+    if (!font) return;
+    if (font_size <= 0.f) font_size = font->FontSize;
+    dl->AddText(font, font_size, ImVec2(x, y), abgr_to_imgui(col), buf);
+}
+
+float imgui_overlay_text_width(const char *str)
+{
+    if (!g_init || !str) return 0.f;
+    ImFont *font = s_esp_font ? s_esp_font : ImGui::GetFont();
+    if (!font) return 0.f;
+    return font->CalcTextSizeA(font->FontSize, 10000.f, 0.f, str).x;
+}
+
+// ---- overlay begin / flush / active (infinity bridge pattern) ----
+// infinity brackets all overlay draw calls each frame with:
+//   imgui_overlay_begin()
+//   ... draw calls ...
+//   imgui_overlay_flush()
+// and uses imgui_overlay_active() to guard the whole block.
+//
+// Our implementation: begin/flush are lightweight sentinels that allow
+// the draw list to stay open across the frame. The actual compositing
+// happens in ImGui_PS4_RenderDrawData called from imgui_integration.cpp.
+
+static int s_overlay_active = 0;
+
+void imgui_overlay_begin(void)
+{
+    s_overlay_active = g_init ? 1 : 0;
+}
+
+void imgui_overlay_flush(void)
+{
+    // Nothing to do — rendering happens in ImGui_PS4_RenderDrawData.
+    // This sentinel is here so callers that bracket draw calls compile cleanly.
+    (void)s_overlay_active;
+}
+
+int imgui_overlay_active(void)
+{
+    return g_init ? 1 : 0;
 }
 
 // Menu animation state query — used by menu render code in main.c

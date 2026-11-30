@@ -53,6 +53,33 @@ void imgui_overlay_circle(float cx, float cy, float radius, uint32_t col, int se
 void imgui_overlay_rect(float x, float y, float w, float h, uint32_t col, float rounding, float thickness);
 void imgui_overlay_rect_filled(float x, float y, float w, float h, uint32_t col, float rounding);
 
+// ---- infinity-parity overlay primitives ----
+// Polygon (closed polyline): pts is array of [x0,y0, x1,y1, ... xN,yN], count=N+1 points
+void imgui_overlay_poly(const float *pts, int count, uint32_t col, float thickness);
+// Quad image (crest/logo): draws a textured quad — on PS4 software rasterizer draws a filled tinted rect
+void imgui_overlay_crest_quad(float x0, float y0, float x1, float y1,
+                               float x2, float y2, float x3, float y3,
+                               uint32_t col);
+// HUD image: draw a simple colored rect placeholder (no GPU texture on SW rasterizer)
+void imgui_overlay_hud_image(float x, float y, float w, float h, uint32_t col, float alpha);
+// Single glyph: render one character at position with given font size and color
+void imgui_overlay_glyph(float x, float y, uint32_t col, char glyph, float size);
+
+// ---- infinity overlay frame bridge ----
+// imgui_overlay_begin() / imgui_overlay_flush() bracket all overlay draw calls each frame.
+// imgui_overlay_active() returns 1 if overlay is live (init done and not suppressed).
+void imgui_overlay_begin(void);
+void imgui_overlay_flush(void);
+int  imgui_overlay_active(void);
+
+// ESP font setter: called from imgui_menu.cpp after font atlas is built.
+void ImGui_PS4_SetEspFont(ImFont *font);
+
+// text_ex: extended text with explicit font size (uses closest loaded font)
+void imgui_overlay_text_ex(float x, float y, uint32_t col, float font_size, const char *fmt, ...);
+// text_width: returns rendered width of string in pixels (using default font)
+float imgui_overlay_text_width(const char *str);
+
 // Menu animation state: 1 = menu animating open/closed, 0 = static.
 int  imgui_bridge_menu_animating(void);
 
