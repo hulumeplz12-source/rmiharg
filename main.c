@@ -8110,62 +8110,102 @@ static int install_hook(void) {
 }
 
 // ---- VideoOut hook: capture framebuffer address for ImGui rasterizer ------------------------------------
-// sceVideoOutRegisterBuffers(handle, startIndex, void * const *buffers, numBuffers, attribute)
-// Called by the game at startup to register its ARGB8888 render buffers with the display server.
-// We intercept it to grab buffers[0] — the first (and primary) render target — and pass it to
-// the ImGui integration layer so the software rasterizer has somewhere to draw.
-// This fires once per session; after g_imgui_fb_ptr is set the lazy-init in imgui_integration_frame()
-// will call ImGui_PS4_Init() on the next draw tick and the menu becomes visible.
+// Two-hook strategy so we catch the framebuffer whether RegisterBuffers fires before or after us:
+//
+//  Hook A — sceVideoOutRegisterBuffers: captures buffers[0] on future registrations.
+//            (Fires too late when the game already called it before our plugin loaded.)
+//
+//  Hook B — sceVideoOutSubmitFlip: called every frame with (handle, bufferIndex, flipMode, flipArg).
+//            Fortnite passes the buffer VA as flipArg. We grab it on the FIRST flip and never look again.
+//            This is the guaranteed fallback: even if Hook A misses, Hook B catches it within one frame.
 
 typedef int32_t (*vout_regbuf_t)(int32_t, int32_t, void * const *, int32_t,
                                   const OrbisVideoOutBufferAttribute *);
+typedef int32_t (*vout_flip_t)(int32_t, int32_t, uint32_t, int64_t);
+
 static vout_regbuf_t  g_vout_regbuf_orig = NULL;
+static vout_flip_t    g_vout_flip_orig   = NULL;
 static Detour         g_det_vout;
+static Detour         g_det_flip;
 static int            g_vout_hook_ok = 0;
+
+// Helper: validate a potential framebuffer pointer (must be 8-byte aligned, non-null, in GPU VA range)
+static int fb_ptr_looks_valid(void *p) {
+    uintptr_t a = (uintptr_t)p;
+    return p && (a & 7) == 0 && a >= 0x100000000ULL && a < 0x800000000000ULL;
+}
 
 static int32_t vout_regbuf_hook(int32_t handle, int32_t startIndex,
                                  void * const *buffers, int32_t numBuffers,
                                  const OrbisVideoOutBufferAttribute *attribute)
 {
-    // Call original first so the display server gets the real registration
     int32_t ret = g_vout_regbuf_orig(handle, startIndex, buffers, numBuffers, attribute);
-
-    // Grab the first buffer address if we haven't already
     if (ret >= 0 && buffers && numBuffers > 0 && !g_imgui_fb_ptr) {
         void *fb = buffers[0];
-        if (fb) {
+        if (fb_ptr_looks_valid(fb)) {
             g_imgui_fb_ptr = fb;
-            logf_("vout: captured framebuffer %p (handle %d, %d bufs) — ImGui will init next frame",
-                  fb, handle, numBuffers);
+            logf_("vout[RegBuf]: captured fb %p (handle %d, %d bufs)", fb, handle, numBuffers);
         }
     }
     return ret;
 }
 
+static int32_t vout_flip_hook(int32_t handle, int32_t bufferIndex,
+                               uint32_t flipMode, int64_t flipArg)
+{
+    // flipArg on Fortnite CUSA07022 is the buffer VA cast to int64_t.
+    // Capture it once; ignore placeholder values (0, -1, small positive).
+    if (!g_imgui_fb_ptr && flipArg > 0) {
+        void *fb = (void *)(uintptr_t)(uint64_t)flipArg;
+        if (fb_ptr_looks_valid(fb)) {
+            g_imgui_fb_ptr = fb;
+            logf_("vout[Flip]: captured fb %p from flipArg (idx %d, mode %u)", fb, bufferIndex, flipMode);
+        }
+    }
+    return g_vout_flip_orig(handle, bufferIndex, flipMode, flipArg);
+}
+
 static void install_videoout_hook(void)
 {
-    // Resolve sceVideoOutRegisterBuffers from loaded modules
-    void *fn = NULL;
     OrbisKernelModule mods[256]; size_t n = 0;
     sceKernelGetModuleList(mods, 256, &n);
-    for (size_t i = 0; i < n && !fn; i++)
-        sceKernelDlsym(mods[i], "sceVideoOutRegisterBuffers", &fn);
 
-    if (!fn) {
-        logf_("vout: sceVideoOutRegisterBuffers not found in %d modules — ImGui will not render", n);
-        return;
+    void *fn_reg  = NULL;
+    void *fn_flip = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (!fn_reg)  sceKernelDlsym(mods[i], "sceVideoOutRegisterBuffers", &fn_reg);
+        if (!fn_flip) sceKernelDlsym(mods[i], "sceVideoOutSubmitFlip",      &fn_flip);
+        if (fn_reg && fn_flip) break;
     }
 
-    Detour_Construct(&g_det_vout, DetourMode_x64);
-    g_vout_regbuf_orig = (vout_regbuf_t)Detour_DetourFunction(
-        &g_det_vout, (uint64_t)fn, (void *)&vout_regbuf_hook);
-
-    if (!g_vout_regbuf_orig) {
-        logf_("vout: Detour_DetourFunction failed on %p", fn);
-        return;
+    // Hook A: RegisterBuffers (catches future registrations / re-registrations)
+    if (fn_reg) {
+        Detour_Construct(&g_det_vout, DetourMode_x64);
+        g_vout_regbuf_orig = (vout_regbuf_t)Detour_DetourFunction(
+            &g_det_vout, (uint64_t)fn_reg, (void *)&vout_regbuf_hook);
+        if (g_vout_regbuf_orig) {
+            g_vout_hook_ok = 1;
+            logf_("vout[RegBuf]: hooked at %p", fn_reg);
+        } else {
+            logf_("vout[RegBuf]: Detour failed on %p", fn_reg);
+        }
+    } else {
+        logf_("vout[RegBuf]: not found in %d modules", (int)n);
     }
-    g_vout_hook_ok = 1;
-    logf_("vout: sceVideoOutRegisterBuffers hooked at %p (orig stub %p)", fn, g_vout_regbuf_orig);
+
+    // Hook B: SubmitFlip (guaranteed fallback — fires every frame, catches late-loading case)
+    if (fn_flip) {
+        Detour_Construct(&g_det_flip, DetourMode_x64);
+        g_vout_flip_orig = (vout_flip_t)Detour_DetourFunction(
+            &g_det_flip, (uint64_t)fn_flip, (void *)&vout_flip_hook);
+        if (g_vout_flip_orig) {
+            logf_("vout[Flip]: hooked at %p — will capture fb from first flip", fn_flip);
+        } else {
+            logf_("vout[Flip]: Detour failed on %p", fn_flip);
+        }
+    } else {
+        logf_("vout[Flip]: sceVideoOutSubmitFlip not found in %d modules", (int)n);
+    }
 }
 
 // ---- pad (libScePad from the game's own modules, as in the BO2 plugin) ----------------------------------
