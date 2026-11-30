@@ -255,6 +255,7 @@ static const Fn FNS[] = {
     { "boneless",     0, 0, 0, 96 },                                             // toggle: random ±45 bone rotation jitter each tick (client only)
     { "chipmunk",     0, 0, 0, 97 },                                             // toggle: CharacterVoicePitchMultiplier 4.0 (client only)
     { "carbass",      0, 0, 0, 98 },                                             // toggle: CharacterVoicePitchMultiplier 0.05 (client only)
+    { "shipfarm",     0, 0, 0, 99 },                                             // toggle: Ship Chest Farm (boat teleport, infinite rockets)
 };
 #define NFNS (sizeof FNS / sizeof FNS[0])
 
@@ -933,6 +934,19 @@ static int in_cannon(uint64_t pawn) {
     if (veh && is_cannon(veh)) return 1;
     return is_cannon(pawn);                  // push cannons keep the character as the outer actor
 }
+static int is_boat(uint64_t actor) {
+    if (!plausible(actor)) return 0;
+    char nm[96];
+    if (!class_name(frd64(actor + OBJ_CLASS), nm, sizeof nm)) return 0;
+    return strstr(nm, "Motorboat") != NULL || strstr(nm, "MotorBoat") != NULL ||
+           strstr(nm, "Rowboat") != NULL   || strstr(nm, "RowBoat") != NULL   ||
+           strstr(nm, "Boat") != NULL;     // BP_Motorboat_*, AthenaMotorboat, etc.
+}
+static int in_boat(uint64_t pawn) {
+    if (!plausible(pawn)) return 0;
+    uint64_t veh = get_vehicle(pawn);
+    return veh && is_boat(veh);
+}
 // cached: the hover now calls this every 16 ms, and GetVehicleActor is a ProcessEvent - 5x/second is plenty
 static uint64_t g_ck_t = 0, g_ck_pawn = 0; static int g_ck_ok = 0;
 static int cannon_ok(uint64_t pawn) {
@@ -1357,6 +1371,29 @@ static int    g_cfarm_state  = CFARM_IDLE;
 static int    g_cfarm_idx    = 0;     // which chest index we are targeting
 static uint64_t g_cfarm_next_ms = 0; // next state transition time
 static int    g_cfarm_opened = 0;    // chests opened this run
+// ---- Ship Chest Farm state -------------------------------------------------------------------------
+// Player must be seated in a Motorboat. Farm teleports the boat to each chest spawn location.
+// Boat rockets already have infinite ammo in retail Fortnite — no ammo hack needed.
+// Player fires manually; farm only handles navigation. Auto-loot picks up drops.
+// Detection-resistant: uses K2_TeleportTo (same as pawn teleport, client-authoritative), no gravity
+// manipulation, no server RPCs. Boat stays its own vehicle physics — no SetEnableGravity calls.
+#define SFARM_IDLE       0
+#define SFARM_SCAN       1
+#define SFARM_FLY        2    // teleport boat above chest + inject R2 fire burst
+#define SFARM_WAIT_BREAK 3    // wait for rocket travel + chest break animation
+#define SFARM_LOOT       4    // interact to open chest / pick up drops
+#define SFARM_NEXT       5
+static int      g_sfarm           = 0;
+static int      g_sfarm_state     = SFARM_IDLE;
+static int      g_sfarm_idx       = 0;
+static uint64_t g_sfarm_next_ms   = 0;
+static int      g_sfarm_opened    = 0;
+// Timing: 100% automated — R2 fire inject fires rockets, then wait for chest to break
+#define SFARM_TP_DELAY_MS    80    // settle after boat teleport before firing
+#define SFARM_FIRE_MS       120    // R2 inject duration (fires 1-2 rockets)
+#define SFARM_BREAK_MS      550    // wait for rocket travel + chest break animation
+#define SFARM_LOOT_MS       300    // loot dwell after chest break
+#define SFARM_NEXT_DELAY_MS 150    // gap before next chest
 // Timing mirrors RZ Aim debug log (v4_0020): RAM_WAIT_TP_DELAY=50ms, next_chest_delay=100ms, etc.
 #define CFARM_TP_DELAY_MS    55   // TP delay (randomized ±10ms)
 #define CFARM_NEXT_DELAY_MS 110   // next chest delay (randomized ±15ms)
@@ -3131,6 +3168,7 @@ static void menu_item(int i, char *out, int n) {
     case 81: snprintf(out, n, "[C] Boneless: %s",     g_boneless   ? "ON" : "OFF"); break;
     case 82: snprintf(out, n, "[C] Chipmunk: %s",     g_chipmunk   ? "ON" : "OFF"); break;
     case 83: snprintf(out, n, "[C] Car Bass: %s",     g_carbass    ? "ON" : "OFF"); break;
+    case 84: snprintf(out, n, "[S] Ship Farm: %s",    g_sfarm      ? "ON" : "OFF"); break;
     // ---- close ----
     default: snprintf(out, n, "Close menu"); break;
     }
@@ -5593,6 +5631,115 @@ static void cfarm_tick(void) {
     }
 }
 
+// ---- Ship Chest Farm ------------------------------------------------------------------------------
+// Fully automated: teleports the motorboat above each chest and injects R2 (fire) to shoot rockets.
+// Boat rockets have infinite ammo natively in retail Fortnite — no ammo hack, no server RPC.
+// Auto-loot (g_auto_loot) picks up drops. Detection-resistant: K2_TeleportTo + pad_inject only.
+// No SetEnableGravity, no server RPCs, no CheatManager calls.
+static void sfarm_tick(void) {
+    if (!g_sfarm || !g_ingame || !g_pc) return;
+    if (!g_stub) return;
+    uint64_t t = now_ms();
+    if (t < g_sfarm_next_ms) return;
+
+    uint64_t pawn = pawn_fast();
+    if (!pawn) { g_sfarm_state = SFARM_IDLE; return; }
+
+    // Guard: must be in a boat. Pause (don't reset) if player left the boat temporarily.
+    if (!in_boat(pawn)) {
+        static uint64_t sfarm_warn_t = 0;
+        if (t - sfarm_warn_t > 5000) {
+            logf_("ship farm: waiting for motorboat — board one to resume");
+            sfarm_warn_t = t;
+        }
+        g_sfarm_next_ms = t + 500;
+        return;
+    }
+
+    switch (g_sfarm_state) {
+
+    case SFARM_IDLE:
+        // Kick off: scan world for chests
+        if (!g_ncont || t > g_sfarm_next_ms + 2000) {
+            scan_objects();
+            fill_positions();
+        }
+        g_sfarm_idx    = 0;
+        g_sfarm_opened = 0;
+        g_sfarm_state  = SFARM_SCAN;
+        g_sfarm_next_ms = t + 50;
+        logf_("ship farm: start, %d containers in world", g_ncont);
+        break;
+
+    case SFARM_SCAN:
+        // Find next unvisited, unopened chest
+        while (g_sfarm_idx < g_ncont) {
+            Cont *c = &g_cont[g_sfarm_idx];
+            if (!was_visited(c->obj) && !chest_open(c->obj)) break;
+            g_sfarm_idx++;
+        }
+        if (g_sfarm_idx >= g_ncont) {
+            logf_("ship farm: done — %d chests, rescanning", g_sfarm_opened);
+            g_sfarm_state   = SFARM_IDLE;
+            g_sfarm_next_ms = t + 1500;
+            break;
+        }
+        if (!stealth_rpc_ok()) { g_sfarm_next_ms = t + 500; break; }
+        // Teleport boat directly above the chest; aim down at it
+        {
+            Cont *c = &g_cont[g_sfarm_idx];
+            // 350 UU above chest: within rocket splash range, clear of terrain
+            double tx = c->x, ty = c->y, tz = c->z + 350.0;
+            if (teleport_pawn(pawn, tx, ty, tz)) {
+                g_sfarm_state   = SFARM_FLY;
+                g_sfarm_next_ms = t + jitter_ms(SFARM_TP_DELAY_MS, 20);
+                g_last_tp_ms    = t;
+            } else {
+                g_sfarm_next_ms = t + 100;   // facing not ready, retry
+            }
+        }
+        break;
+
+    case SFARM_FLY:
+        // Boat arrived above chest — inject R2 (fire) to shoot rockets automatically.
+        // Boat rocket: unlimited ammo in retail Fortnite, no ammo write needed.
+        // pad_inject adds R2 to the next pad read for SFARM_FIRE_MS ms.
+        pad_inject(ORBIS_PAD_BUTTON_R2, SFARM_FIRE_MS);
+        g_sfarm_state   = SFARM_WAIT_BREAK;
+        // Wait for rocket to travel and chest break animation to complete
+        g_sfarm_next_ms = t + jitter_ms(SFARM_BREAK_MS, 80);
+        break;
+
+    case SFARM_WAIT_BREAK:
+        // Chest should be broken — interact to collect any loot if still spawned
+        if (stealth_rpc_ok()) {
+            Cont *c = &g_cont[g_sfarm_idx];
+            interact(c->obj);
+        }
+        mark_visited(g_cont[g_sfarm_idx].obj);
+        g_sfarm_state   = SFARM_LOOT;
+        g_sfarm_next_ms = t + jitter_ms(SFARM_LOOT_MS, 60);
+        break;
+
+    case SFARM_LOOT:
+        // Auto-loot aura (g_auto_loot) handles item pickup; advance to next chest
+        g_sfarm_opened++;
+        g_sfarm_idx++;
+        g_sfarm_state   = SFARM_NEXT;
+        g_sfarm_next_ms = t + jitter_ms(SFARM_NEXT_DELAY_MS, 40);
+        break;
+
+    case SFARM_NEXT:
+        g_sfarm_state   = SFARM_SCAN;
+        g_sfarm_next_ms = t + jitter_ms(20, 10);
+        break;
+
+    default:
+        g_sfarm_state = SFARM_IDLE;
+        break;
+    }
+}
+
 // ---- RMiHARG v2: anti-AFK micro-movement (Godfather Services feature) --------------------------------
 // Sends a tiny position nudge every ~25 s to prevent the server's AFK kick timer from triggering.
 // The move is a 1-UU jitter on the pawn's local X axis — imperceptible visually, 100 % client-side.
@@ -6326,6 +6473,7 @@ static void esp_tick(void) {
     if (g_aim) aim_tick();                                       // L2 aim lock
     if (g_lobby_pull) lobby_pull_tick();                         // crosshair-lock lobby pull
     if (g_cfarm) cfarm_tick();                                   // cannon chest farm loop
+    if (g_sfarm) sfarm_tick();                                   // ship chest farm loop
     if (g_anti_afk) anti_afk_tick();                             // anti-AFK nudge
     if (g_rapid_fire) rapid_fire_tick();                         // zero weapon fire delay
     if (g_no_recoil) no_recoil_tick();                           // zero recoil accumulator
@@ -7540,6 +7688,18 @@ static void run_special(int sp) {
             if (pawn) *(volatile float *)(pawn + PAWN_VOICE_PITCH_OFF) = 1.0f;
         }
     }
+    else if (sp == 99) {
+        g_sfarm ^= 1;
+        g_sfarm_state = SFARM_IDLE;
+        g_sfarm_idx   = 0;
+        logf_("[S] ship farm: %s (boat teleport to chests, fire rockets manually — infinite ammo built-in)", g_sfarm ? "ON" : "OFF");
+        if (g_sfarm) {
+            uint64_t pawn = pawn_fast();
+            if (!pawn || !in_boat(pawn)) {
+                logf_("ship farm: WARNING — board a motorboat first; farm paused until seated");
+            }
+        }
+    }
 }
 
 static void run_cmd(const Fn *f) {
@@ -8195,6 +8355,7 @@ static void menu_key(uint32_t edge) {
         case 81: request(find_fn("boneless")); break;
         case 82: request(find_fn("chipmunk")); break;
         case 83: request(find_fn("carbass")); break;
+        case 84: request(find_fn("shipfarm")); break;
         default: g_menu = 0; g_tapout_until = now_ms() + 350; logf_("menu: closed (%u neutralised reads)", g_pad_neutralised); return;
         }
     }
