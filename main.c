@@ -110,14 +110,8 @@ static volatile uint32_t g_pe_ri = 0, g_pe_ctr = 1;
 #define A_CLS_CONTAINER     0ULL   // resolved at runtime via g_cls_container
 #define A_CLS_INTERACTION   0ULL   // resolved at runtime via g_cls_interaction
 #define g_fn_getpawn        0ULL   // unused; pawn resolved via controller fields directly
-#define g_fn_getloc         0ULL   // resolved at runtime via g_fn_getloc
 #define A_GETPLAYERVIEWPOINT 0x10ed8ec8ULL  // AController::GetPlayerViewPoint (native address unusable on this build)
 #define A_HITNOTIFY       0x12cb4be8ULL  // AFortPawn::OnDisplayHitNotify (native)
-#define g_fn_getrot         0ULL   // resolved at runtime via g_fn_getrot
-#define g_fn_teleport       0ULL   // resolved at runtime via g_fn_teleport
-#define g_fn_servercheat    0ULL   // resolved at runtime via g_fn_servercheat
-#define g_fn_getvehicle     0ULL   // resolved at runtime via g_fn_getvehicle
-#define g_fn_interact       0ULL   // resolved at runtime via g_fn_interact
 #define VEH_WATER_LEVEL     0x0e94ULL   // AFortAthenaVehicle.WaterLevel (float, world Z of the surface)
 #define VEH_WATER_OVERLAP   0x0e98ULL   // AFortAthenaVehicle.WaterOverlapCount (int32, 0 = hull is dry)
 #define OBJ_OUTER           0x18            // UObject::OuterPrivate - updated from dump
@@ -284,6 +278,11 @@ static const FnMap FN_NAMES[] = {
     // (these entries are name-only; fn_addr() is never called for sp 55-62)
 };
 #define N_FN_NAMES (sizeof FN_NAMES / sizeof FN_NAMES[0])
+
+/* Forward declarations for functions defined later in this file */
+static int   obj_is_class(uint64_t o, const char *want);
+static int   class_name(uint64_t cls, char *out, int max);
+static uint64_t find_object_by_text(const char *want, const char *cls);
 
 /* fn_addr(i) — return the live UFunction address for FNS[i].
  * On first call: resolve by name and cache in g_fn_resolved[i].
@@ -487,10 +486,6 @@ static int readable(uint64_t p, uint64_t n) {
 static uint64_t rd64(uint64_t a) { return readable(a, 8) ? *(volatile uint64_t *)a : 0; }
 static uint64_t frd64(uint64_t a);                 // cached-range read, defined with the object walk
 static int fast_ok(uint64_t p, uint64_t n);        // cached readable-range check, same place
-/* Forward declarations for functions defined later in this file */
-static int   obj_is_class(uint64_t o, const char *want);
-static int   class_name(uint64_t cls, char *out, int max);
-static uint64_t find_object_by_text(const char *want, const char *cls);
 static int plausible(uint64_t p) { return (p >= 0x400000ULL && p < 0x16000000ULL) || (p >= 0x1000000000ULL && p < 0x4000000000ULL); }
 // The Athena island fits well inside these bounds. Anything outside is a misread pointer, not a chest:
 // teleporting there is what dropped the player out of the map.
@@ -1919,6 +1914,8 @@ static int g_clover_rewards   = 0;   // counter: clover XP packs collected (trac
 // ---- Retail BR movement / survival hacks (memory patch, no UFunction needed) ----
 static int g_speed_hack       = 0;   // toggle: write MaxWalkSpeed/MaxSprintSpeed each tick
 static int g_speed_hack_level = 2;   // index into speed_vals[]: 0=800(normal),1=1500,2=3000,3=6000,4=15000
+static const float speed_vals[] = { 800.0f, 1500.0f, 3000.0f, 6000.0f, 15000.0f };
+#define SPEED_NLEVELS ((int)(sizeof speed_vals / sizeof speed_vals[0]))
 static int g_low_grav         = 0;   // toggle: write GravityScale = 0.1 each tick (float fall)
 static int g_inf_jump         = 0;   // toggle: write JumpZVelocity to 2000 each tick
 static int g_no_fall_dmg      = 0;   // toggle: write MaxFallingSpeed = 0 each tick (no fall damage)
