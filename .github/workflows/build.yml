@@ -16,7 +16,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld wget unzip git make
+          sudo apt-get install -y clang lld wget unzip git make \
+            gcc-multilib libc6-dev-i386
 
       - name: Download OpenOrbis toolchain
         run: |
@@ -39,6 +40,4 @@ jobs:
       - name: Upload PRX artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RMiHARG-prx
-          path: build/RMiHARG.prx
-          retention-days: 30
+          name: R
