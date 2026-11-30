@@ -10,6 +10,7 @@
 #include <orbis/Net.h>
 #include <orbis/UserService.h>
 #include <orbis/_types/pad.h>
+#include <orbis/VideoOut.h>
 #include "plugin_common.h"
 #include "imgui_integration.h"
 
@@ -8108,6 +8109,65 @@ static int install_hook(void) {
     return 0;
 }
 
+// ---- VideoOut hook: capture framebuffer address for ImGui rasterizer ------------------------------------
+// sceVideoOutRegisterBuffers(handle, startIndex, void * const *buffers, numBuffers, attribute)
+// Called by the game at startup to register its ARGB8888 render buffers with the display server.
+// We intercept it to grab buffers[0] — the first (and primary) render target — and pass it to
+// the ImGui integration layer so the software rasterizer has somewhere to draw.
+// This fires once per session; after g_imgui_fb_ptr is set the lazy-init in imgui_integration_frame()
+// will call ImGui_PS4_Init() on the next draw tick and the menu becomes visible.
+
+typedef int32_t (*vout_regbuf_t)(int32_t, int32_t, void * const *, int32_t,
+                                  const OrbisVideoOutBufferAttribute *);
+static vout_regbuf_t  g_vout_regbuf_orig = NULL;
+static Detour         g_det_vout;
+static int            g_vout_hook_ok = 0;
+
+static int32_t vout_regbuf_hook(int32_t handle, int32_t startIndex,
+                                 void * const *buffers, int32_t numBuffers,
+                                 const OrbisVideoOutBufferAttribute *attribute)
+{
+    // Call original first so the display server gets the real registration
+    int32_t ret = g_vout_regbuf_orig(handle, startIndex, buffers, numBuffers, attribute);
+
+    // Grab the first buffer address if we haven't already
+    if (ret >= 0 && buffers && numBuffers > 0 && !g_imgui_fb_ptr) {
+        void *fb = buffers[0];
+        if (fb) {
+            g_imgui_fb_ptr = fb;
+            logf_("vout: captured framebuffer %p (handle %d, %d bufs) — ImGui will init next frame",
+                  fb, handle, numBuffers);
+        }
+    }
+    return ret;
+}
+
+static void install_videoout_hook(void)
+{
+    // Resolve sceVideoOutRegisterBuffers from loaded modules
+    void *fn = NULL;
+    OrbisKernelModule mods[256]; size_t n = 0;
+    sceKernelGetModuleList(mods, 256, &n);
+    for (size_t i = 0; i < n && !fn; i++)
+        sceKernelDlsym(mods[i], "sceVideoOutRegisterBuffers", &fn);
+
+    if (!fn) {
+        logf_("vout: sceVideoOutRegisterBuffers not found in %d modules — ImGui will not render", n);
+        return;
+    }
+
+    Detour_Construct(&g_det_vout, DetourMode_x64);
+    g_vout_regbuf_orig = (vout_regbuf_t)Detour_DetourFunction(
+        &g_det_vout, (uint64_t)fn, (void *)&vout_regbuf_hook);
+
+    if (!g_vout_regbuf_orig) {
+        logf_("vout: Detour_DetourFunction failed on %p", fn);
+        return;
+    }
+    g_vout_hook_ok = 1;
+    logf_("vout: sceVideoOutRegisterBuffers hooked at %p (orig stub %p)", fn, g_vout_regbuf_orig);
+}
+
 // ---- pad (libScePad from the game's own modules, as in the BO2 plugin) ----------------------------------
 typedef int32_t (*pad_gethandle_t)(int32_t, uint32_t, uint32_t);
 typedef int32_t (*pad_readstate_t)(int32_t, OrbisPadData *);
@@ -8614,6 +8674,10 @@ int32_t attr_public plugin_load(int32_t argc, const char *argv[]) {
     // ImGui init: framebuffer pointer is grabbed lazily on first flip via VideoOut hook.
     // Pass NULL here — imgui_integration_frame() will no-op until g_imgui_fb_ptr is set.
     imgui_integration_init(NULL, 1920, 1080, 1920);
+    // Hook sceVideoOutRegisterBuffers to capture the game's framebuffer address.
+    // The hook fires when the game registers its render buffers at startup; on the next
+    // draw tick imgui_integration_frame() will see g_imgui_fb_ptr != NULL and init ImGui.
+    install_videoout_hook();
     boot_mark('B');
     struct proc_info pi;
     if (sys_sdk_proc_info(&pi) != 0) { logf_("fs: process info unavailable, off"); return 0; }
