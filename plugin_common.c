@@ -7,7 +7,12 @@
 /* SDK v0.5.1 compat: OrbisNotificationRequest may not be declared in the
    toolchain headers at this version. Define the struct ourselves — the
    kernel ABI is fixed regardless of what the SDK header calls it. */
-#ifndef OrbisNotificationRequest
+/* OrbisNotificationRequest is defined in orbis/_types/kernel.h in newer SDK versions.
+   Only define it if the kernel header guard hasn't been included yet. */
+/* kernel.h uses #pragma once, not an ifdef guard. Use a different sentinel. */
+#ifndef _PLUGIN_COMMON_NOTIFICATION_DEFINED_
+#define _PLUGIN_COMMON_NOTIFICATION_DEFINED_
+#if 0  /* always skip — newer SDK already has OrbisNotificationRequest in kernel.h */
 typedef enum { NotificationRequest = 0 } OrbisNotificationRequestType;
 typedef struct {
     OrbisNotificationRequestType type;
@@ -21,7 +26,8 @@ typedef struct {
     char iconUri[1024];
     char unk5[1024];
 } OrbisNotificationRequest;
-#endif
+#endif /* if 0 */
+#endif /* _PLUGIN_COMMON_NOTIFICATION_DEFINED_ */
 
 // For pre formatted strings
 void NotifyStatic(const char* IconUri, const char* text) {

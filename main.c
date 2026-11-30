@@ -11,6 +11,7 @@
 #include <orbis/UserService.h>
 #include <orbis/_types/pad.h>
 #include "plugin_common.h"
+#include "imgui_integration.h"
 
 attr_public const char *g_pluginName = "fn_chests";
 attr_public const char *g_pluginDesc = "Fortnite FortCheatManager caller (private server)";
@@ -1251,9 +1252,13 @@ static void aura_tick(void) {
     if (g_aura_n <= 60) logf_("aura: %lx at %.0f (radius %.0f)", c->obj, __builtin_sqrt(bd), g_aura_r);
 }
 static int g_tauto; static void tour_tick(void);
-static int g_esp = 0;                          // cannon ESP on/off
-static int g_esp_plr = 0, g_esp_veh = 0;       // player ESP (name + bot flag) / vehicle ESP (box + tower)
-static int g_esp_hp = 1, g_esp_skel = 1, g_esp_chest = 0, g_esp_snap = 0;   // health bars / skeleton / chests / snaplines
+int g_esp = 0;        // cannon ESP on/off        [imgui_menu.cpp extern]
+int g_esp_plr = 0;    // player ESP               [imgui_menu.cpp extern]
+int g_esp_veh = 0;    // vehicle ESP              [imgui_menu.cpp extern]
+int g_esp_hp = 1;     // health bars              [imgui_menu.cpp extern]
+int g_esp_skel = 1;   // skeleton                 [imgui_menu.cpp extern]
+int g_esp_chest = 0;  // chest ESP                [imgui_menu.cpp extern]
+int g_esp_snap = 0;   // snaplines                [imgui_menu.cpp extern]
 static void esp_tick(void);
 static void rapid_fire_tick(void);   // zero weapon FireDelay each tick (Infinity parity)
 static void no_recoil_tick(void);    // zero recoil accumulator each tick (Infinity parity)
@@ -1276,17 +1281,22 @@ static int g_ingame = 0; static uint64_t g_pawn_lost = 0;
 #define CTRL_ROT  0x2e0                         // AController::ControlRotation (3 doubles)
 #define AIM_PARTS 4
 static const char *const AIM_PART_NAME[AIM_PARTS] = { "HEAD", "CHEST", "PELVIS", "NEAREST" };
-static int g_aim = 0, g_aim_part = 0, g_aim_fov = 12, g_aim_smooth = 1;   // head, responsive by default
-static int g_silent = 0, g_silent_part = 0, g_silent_fov = 6;   // v126: silent aim removed - never set, kept 0
+int g_aim = 0;         // aimbot on/off            [imgui_menu.cpp extern]
+int g_aim_part = 0;    // target bone 0=head       [imgui_menu.cpp extern]
+int g_aim_fov = 12;    // FOV degrees              [imgui_menu.cpp extern]
+int g_aim_smooth = 1;  // smoothing level          [imgui_menu.cpp extern]
+int g_silent = 0;      // silent aim (v126: always 0) [imgui_menu.cpp extern]
+static int g_silent_part = 0, g_silent_fov = 6;   // v126: silent aim removed - never set, kept 0
 static uint64_t g_aim_write_last = 0;
 static uint64_t g_fn_gpvp = 0, g_fn_hitnotify = 0;  // GetPlayerViewPoint / OnDisplayHitNotify UFunctions
 static uint64_t g_gpvp_hits = 0, g_hitnotify_hits = 0;
-static int g_fov_chg = 0, g_fov_orig = 0, g_fov_done = 0, g_fov_logged = 0;   // camera FOV changer
+int g_fov_chg = 0;     // camera FOV override      [imgui_menu.cpp extern]
+static int g_fov_orig = 0, g_fov_done = 0, g_fov_logged = 0;   // camera FOV changer internals
 static volatile uint64_t g_pad_r2_until = 0;    // keep silent aim alive ~120 ms after the trigger
 static uint64_t g_viewpt_calls = 0, g_viewpt_hits = 0;
 static uint64_t g_aim_lock_ps = 0, g_aim_lock_until = 0;
 static int g_aim_was = 0;
-static int g_hold_on = 0;                       // last aim rotation must keep winning over the game's input
+int g_hold_on = 0;     // rotation lock            [imgui_menu.cpp extern]
 static double g_hold_rot[2];
 static double g_silent_prev[3], g_silent_ret_from[3];
 static int g_silent_sw = 0, g_silent_returning = 0;
@@ -3391,6 +3401,9 @@ static void draw_ui_on_canvas(uint64_t canvas) {
     if (g_menu) menu_render(canvas);
     if (g_esp || g_esp_plr || g_esp_veh || g_esp_chest) esp_draw(canvas);
     if (g_cannon_paused && g_need_cannon) banner_render(canvas);
+    // ImGui overlay: renders animated menu + ESP overlays on top of everything else.
+    // dt is fixed at 1/60 s; imgui_integration_frame() is a no-op until init completes.
+    imgui_integration_frame(1.0f / 60.0f);
     g_draw_ok++;
 }
 static void hud_draw(uint64_t hud) {
@@ -7153,6 +7166,7 @@ static void run_special(int sp) {
         }
 #endif
         g_menu = !g_menu; g_menu_since = now_ms();
+        imgui_integration_toggle_menu();             // sync ImGui slide-in animation with g_menu state
         if (g_menu) pad_install_tapout();           // patch libScePad from the game thread, on first open
         else { g_tapout_until = now_ms() + 350; logf_("tapout: %u neutralised reads", g_pad_neutralised); }
         logf_("menu: %s", g_menu ? "open" : "close");
@@ -8313,7 +8327,7 @@ static int pad_init(void) {
 static void menu_key(uint32_t edge) {
     if (edge & ORBIS_PAD_BUTTON_UP) { g_msel = (g_msel + MENU_N - 1) % MENU_N; }
     else if (edge & ORBIS_PAD_BUTTON_DOWN) { g_msel = (g_msel + 1) % MENU_N; }
-    else if (edge & ORBIS_PAD_BUTTON_CIRCLE) { g_menu = 0; g_tapout_until = now_ms() + 350; logf_("menu: closed (%u neutralised reads)", g_pad_neutralised); }
+    else if (edge & ORBIS_PAD_BUTTON_CIRCLE) { g_menu = 0; imgui_integration_toggle_menu(); g_tapout_until = now_ms() + 350; logf_("menu: closed (%u neutralised reads)", g_pad_neutralised); }
     else if (edge & ORBIS_PAD_BUTTON_CROSS) {
         switch (g_msel) {
         case 0: request(find_fn("aura")); break;
@@ -8597,6 +8611,9 @@ int32_t attr_public plugin_load(int32_t argc, const char *argv[]) {
     // the byte-checked argv read (boot trace A a b) before it could even open the log. Nothing on the load
     // path touches argv any more; the candidate folders below cover every known GoldHEN location.
     bootstrap_fs();
+    // ImGui init: framebuffer pointer is grabbed lazily on first flip via VideoOut hook.
+    // Pass NULL here — imgui_integration_frame() will no-op until g_imgui_fb_ptr is set.
+    imgui_integration_init(NULL, 1920, 1080, 1920);
     boot_mark('B');
     struct proc_info pi;
     if (sys_sdk_proc_info(&pi) != 0) { logf_("fs: process info unavailable, off"); return 0; }
