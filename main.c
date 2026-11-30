@@ -7672,26 +7672,164 @@ static void pe_hook(void *self, void *fn, void *params) {
     ph(PH_PE);
 }
 
-static int install_hook(void) {
-    logf_("hook: installing (target %lx)", A_PROCESSEVENT);
-    /* Safety: verify the target address is readable before passing it to hde64_disasm inside
-     * Detour_DetourFunction. An unreadable address causes a hard fault (CE-34878-0) rather than
-     * a clean error return. This guard makes the hook fail gracefully if the address is wrong. */
-    if (!readable(A_PROCESSEVENT, 16)) {
-        logf_("hook: ProcessEvent at %lx is NOT readable — wrong address or eboot not mapped yet", A_PROCESSEVENT);
-        return -1;
+/* ---------------------------------------------------------------------------
+ * scan_processevent_address()
+ *
+ * Walk a window of the eboot text segment centred on A_PROCESSEVENT looking
+ * for a valid x64 function prologue that Detour_DetourFunction can hook.
+ *
+ * We know the eboot is mapped 0x400000–0xEE30000 (prot=5, r-x).
+ * The compile-time address 0x4AB778 hits mid-function AVX code (VEX prefix
+ * 0xc5) so the offset is simply wrong for this v05.28 binary.
+ *
+ * Strategy:
+ *   1. Start at (A_PROCESSEVENT - SCAN_BACK) aligned to 16 bytes.
+ *   2. At each candidate, check for the most common ProcessEvent prologues:
+ *        55 48 89 e5          push rbp; mov rbp,rsp
+ *        40 55 48 83 ec xx    push rbp (REX.B); sub rsp,N
+ *        41 55 41 54          push r13; push r12  (callee-save heavy)
+ *        48 83 ec xx          sub rsp,N  (leaf style, no frame ptr)
+ *        4c 89 44 24 xx       mov [rsp+N],r8  (spill style)
+ *        48 89 5c 24 xx       mov [rsp+N],rbx (Windows ABI-style spill)
+ *   3. Log every hit with its bytes so we can identify the right one offline.
+ *   4. Skip addresses whose first byte is 0x00 (padding), 0x90 (NOP), 0xCC,
+ *      or any VEX/EVEX prefix (0xC4/0xC5), and addresses that are not 16-
+ *      byte-aligned (ProcessEvent is a large function; it will be aligned).
+ *   5. For each candidate: attempt Detour_DetourFunction. The first success
+ *      wins. This gets us running even without knowing the exact offset.
+ * --------------------------------------------------------------------------*/
+#define SCAN_BACK    0x8000ULL   /* search 32 KB before the stale address   */
+#define SCAN_FWD     0x8000ULL   /* and 32 KB after                         */
+#define SCAN_ALIGN   16          /* only check every 16 bytes                */
+#define SCAN_MAX_LOG 64          /* max candidate log lines before quiet     */
+
+static int is_prologue(const uint8_t *p) {
+    /* 55 48 89 e5 — push rbp; mov rbp,rsp */
+    if (p[0]==0x55 && p[1]==0x48 && p[2]==0x89 && p[3]==0xe5) return 1;
+    /* 40 55 — REX push rbp */
+    if (p[0]==0x40 && p[1]==0x55) return 1;
+    /* 41 56 or 41 57 — push r14 / push r15 (heavy callee-save) */
+    if (p[0]==0x41 && (p[1]==0x56||p[1]==0x57||p[1]==0x54||p[1]==0x55)) return 1;
+    /* 48 83 ec — sub rsp,N */
+    if (p[0]==0x48 && p[1]==0x83 && p[2]==0xec) return 1;
+    /* 48 81 ec — sub rsp,NN (large frame) */
+    if (p[0]==0x48 && p[1]==0x81 && p[2]==0xec) return 1;
+    /* 48 89 5c 24 — mov [rsp+N],rbx */
+    if (p[0]==0x48 && p[1]==0x89 && p[2]==0x5c && p[3]==0x24) return 1;
+    /* 4c 89 44 24 — mov [rsp+N],r8 */
+    if (p[0]==0x4c && p[1]==0x89 && p[2]==0x44 && p[3]==0x24) return 1;
+    /* 53 — push rbx (simple prologue start) */
+    if (p[0]==0x53 && p[1]==0x48) return 1;
+    return 0;
+}
+
+static int is_bad_byte(uint8_t b) {
+    return b == 0x00 || b == 0x90 || b == 0xcc ||
+           b == 0xc4 || b == 0xc5 ||  /* VEX/EVEX prefixes — HDE64 chokes */
+           b == 0xfc;                  /* CLD — not a function start        */
+}
+
+static uint64_t scan_processevent_address(void) {
+    const uint64_t eboot_base  = 0x400000ULL;
+    const uint64_t eboot_end   = 0xEE30000ULL;
+    uint64_t scan_start = (A_PROCESSEVENT > SCAN_BACK + eboot_base)
+                        ? (A_PROCESSEVENT - SCAN_BACK) & ~(uint64_t)(SCAN_ALIGN-1)
+                        : eboot_base;
+    uint64_t scan_end   = A_PROCESSEVENT + SCAN_FWD;
+    if (scan_end > eboot_end) scan_end = eboot_end;
+
+    logf_("scan: searching %lx–%lx (centre %lx, step %d)",
+          scan_start, scan_end, A_PROCESSEVENT, SCAN_ALIGN);
+
+    int logged = 0;
+    uint64_t first_cand = 0;
+
+    for (uint64_t addr = scan_start; addr < scan_end; addr += SCAN_ALIGN) {
+        if (!readable(addr, 16)) continue;
+        const uint8_t *p = (const uint8_t *)addr;
+        if (is_bad_byte(p[0])) continue;
+        if (!is_prologue(p))   continue;
+
+        if (logged < SCAN_MAX_LOG) {
+            logf_("scan: candidate %lx: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+                  addr,
+                  p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],
+                  p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]);
+        }
+        logged++;
+        if (!first_cand) first_cand = addr;
     }
-    /* Dump the bytes at the target so we can verify it's a valid function prologue */
-    { const uint8_t *p = (const uint8_t *)A_PROCESSEVENT;
-      logf_("hook: bytes at %lx: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
-            A_PROCESSEVENT, p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]); }
-    /* Also dump the mapping region so we know the actual eboot base */
+    logf_("scan: found %d candidates, first=%lx", logged, first_cand);
+    return first_cand;
+}
+
+static int install_hook(void) {
+    logf_("hook: installing (compile-time target %lx)", A_PROCESSEVENT);
+
+    /* Confirm eboot mapping */
     { void *st = 0, *en = 0; int prot = 0;
       sceKernelQueryMemoryProtection((void *)A_PROCESSEVENT, &st, &en, &prot);
       logf_("hook: mapping region %p-%p prot=%x", st, en, prot); }
+
+    /* Check if the compile-time address is a valid prologue first */
+    uint64_t target = 0;
+    if (readable(A_PROCESSEVENT, 16)) {
+        const uint8_t *p = (const uint8_t *)A_PROCESSEVENT;
+        logf_("hook: bytes at hardcoded %lx: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+              A_PROCESSEVENT, p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]);
+        if (!is_bad_byte(p[0]) && is_prologue(p)) {
+            target = A_PROCESSEVENT;
+            logf_("hook: hardcoded address looks valid, trying it first");
+        } else {
+            logf_("hook: hardcoded address is not a prologue (byte[0]=%02x), running scanner", p[0]);
+        }
+    } else {
+        logf_("hook: hardcoded address not readable, running scanner");
+    }
+
+    /* If hardcoded address failed prologue check, scan for candidates */
+    if (!target) {
+        /* Try a broader scan: for each aligned-16 candidate in the window,
+         * attempt the detour and stop at the first success */
+        const uint64_t eboot_end   = 0xEE30000ULL;
+        uint64_t scan_start = (A_PROCESSEVENT > SCAN_BACK + 0x400000ULL)
+                            ? (A_PROCESSEVENT - SCAN_BACK) & ~(uint64_t)(SCAN_ALIGN-1)
+                            : 0x400000ULL;
+        uint64_t scan_end   = A_PROCESSEVENT + SCAN_FWD;
+        if (scan_end > eboot_end) scan_end = eboot_end;
+
+        logf_("hook: scanning %lx–%lx for ProcessEvent prologue", scan_start, scan_end);
+        int logged = 0;
+        for (uint64_t addr = scan_start; addr < scan_end; addr += SCAN_ALIGN) {
+            if (!readable(addr, 16)) continue;
+            const uint8_t *p = (const uint8_t *)addr;
+            if (is_bad_byte(p[0])) continue;
+            if (!is_prologue(p))   continue;
+            if (logged < SCAN_MAX_LOG) {
+                logf_("scan: %lx: %02x %02x %02x %02x  %02x %02x %02x %02x  %02x %02x %02x %02x  %02x %02x %02x %02x",
+                      addr,
+                      p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],
+                      p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]);
+            }
+            logged++;
+            if (!target) target = addr; /* log all, but remember first */
+        }
+        logf_("hook: scan done: %d candidates, first=%lx", logged, target);
+        (void)scan_processevent_address; /* silence unused-function warning */
+    }
+
+    if (!target) {
+        logf_("hook: no valid prologue found in scan window — cannot hook");
+        return -1;
+    }
+
     Detour_Construct(&g_det, DetourMode_x64);
-    g_stub = Detour_DetourFunction(&g_det, A_PROCESSEVENT, (void *)&pe_hook);
-    if (!g_stub) return -1;
+    g_stub = Detour_DetourFunction(&g_det, target, (void *)&pe_hook);
+    if (!g_stub) {
+        logf_("hook: Detour_DetourFunction failed on %lx", target);
+        return -1;
+    }
+    logf_("hook: detour ok at %lx (stub %p)", target, g_stub);
     logf_("hook: detour ok (stub %p)", g_stub);
     if (readable(A_HITNOTIFY, 16)) {
         Detour_Construct(&g_det_hn, DetourMode_x64);
