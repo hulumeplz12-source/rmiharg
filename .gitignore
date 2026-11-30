@@ -1,0 +1,5 @@
+# Build output — never commit binaries
+build/
+*.elf
+*.oelf
+*.prx
