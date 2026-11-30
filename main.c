@@ -487,6 +487,10 @@ static int readable(uint64_t p, uint64_t n) {
 static uint64_t rd64(uint64_t a) { return readable(a, 8) ? *(volatile uint64_t *)a : 0; }
 static uint64_t frd64(uint64_t a);                 // cached-range read, defined with the object walk
 static int fast_ok(uint64_t p, uint64_t n);        // cached readable-range check, same place
+/* Forward declarations for functions defined later in this file */
+static int   obj_is_class(uint64_t o, const char *want);
+static int   class_name(uint64_t cls, char *out, int max);
+static uint64_t find_object_by_text(const char *want, const char *cls);
 static int plausible(uint64_t p) { return (p >= 0x400000ULL && p < 0x16000000ULL) || (p >= 0x1000000000ULL && p < 0x4000000000ULL); }
 // The Athena island fits well inside these bounds. Anything outside is a misread pointer, not a chest:
 // teleporting there is what dropped the player out of the map.
@@ -506,6 +510,7 @@ static Detour g_det;
 static void *g_stub = 0;                 // trampoline into the original ProcessEvent
 static volatile int g_hooked = 0, g_busy = 0;
 static uint64_t g_pc = 0, g_eng = 0;
+static uint64_t g_pawn = 0;           // cached local pawn pointer; updated each tick by get_pawn()
 
 /* Runtime-resolved class object pointers (build-specific; found by name via GObjects walk).
  * Populated lazily on first use; zero means not yet found. */
@@ -2086,7 +2091,8 @@ static void auto_tick(void) {
             if (resolve_pc()) { find_hud(); install_hud_hook(); }
         }
     }
-    if (!g_ingame) { ph(PH_IDLE); return; }             // lobby / dead / travelling: no ESP, no aim, no tour
+    if (!g_ingame) { g_pawn = 0; ph(PH_IDLE); return; }   // lobby / dead / travelling: no ESP, no aim, no tour
+    g_pawn = get_pawn();                                   // refresh cached pawn pointer for skin/vwrap/wrap helpers
     cannon_ghost_tick();
     kick_guard_tick();
     water_guard_tick();
