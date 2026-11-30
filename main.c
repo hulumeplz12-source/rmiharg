@@ -7956,13 +7956,27 @@ static int install_hook(void) {
      *   (b) is not the eboot entry point (0x400020),
      *   (c) starts with a recognised function prologue byte.
      * We log every candidate address so the right slot can be identified offline
-     * if none passes the filter on this run. */
+     * if none passes the filter on this run.
+     *
+     * GEngine is populated AFTER the 30-second hook gate, so we spin-wait up to
+     * 60 seconds (600 × 100ms) for A_GENGINE_A to become a plausible pointer
+     * before probing the vtable. */
     if (!target) {
         const uint64_t eboot_base = 0x400000ULL;
         const uint64_t eboot_end  = 0xEE30000ULL;
 
-        /* Read GEngine live pointer */
-        uint64_t geng = readable(A_GENGINE_A, 8) ? rd64(A_GENGINE_A) : 0;
+        /* Spin-wait for GEngine to be populated */
+        uint64_t geng = 0;
+        for (int gw = 0; gw < 600; gw++) {
+            geng = readable(A_GENGINE_A, 8) ? rd64(A_GENGINE_A) : 0;
+            if (plausible(geng)) {
+                logf_("hook: vtable hunt: GEngine populated after %d × 100ms (ptr %lx)", gw, geng);
+                break;
+            }
+            if (gw % 20 == 0)
+                logf_("hook: vtable hunt: waiting for GEngine (%d × 100ms, cur %lx)", gw, geng);
+            sceKernelUsleep(100000); /* 100 ms */
+        }
         logf_("hook: vtable hunt: GEngine ptr %lx", geng);
 
         if (plausible(geng) && readable(geng, 8)) {
@@ -8485,7 +8499,7 @@ static void *worker_thread(void *arg) {
             else
                 logf_("build check: object table ok, ProcessEvent target ok");
             int r = install_hook();
-            if (r == 0) { st(&g_hooked, 1); logf_("ProcessEvent hooked at %lx (stub %p)", A_PROCESSEVENT, g_stub); }
+            if (r == 0) { st(&g_hooked, 1); logf_("ProcessEvent hooked (stub %p)", g_stub); }
             else logf_("hook failed, pad/socket commands would run on their own thread (can crash): disabled");
         }
         if (ld(&g_hooked)) pad_tick();
