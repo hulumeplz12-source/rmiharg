@@ -279,7 +279,7 @@ static const FnMap FN_NAMES[] = {
 };
 #define N_FN_NAMES (sizeof FN_NAMES / sizeof FN_NAMES[0])
 
-/* Forward declarations for functions defined later in this file */
+/* Forward declarations for functions and data defined later in this file */
 static int   obj_is_class(uint64_t o, const char *want);
 static int   class_name(uint64_t cls, char *out, int max);
 static uint64_t find_object_by_text(const char *want, const char *cls);
@@ -890,6 +890,7 @@ static void fill_positions(void) {
     g_ncont = n;
 }
 static int was_visited(uint64_t o) { for (int i = 0; i < g_nvis; i++) if (g_visited[i] == o) return 1; return 0; }
+static void mark_visited(uint64_t o) { if (!was_visited(o) && g_nvis < 512) g_visited[g_nvis++] = o; }
 static int nearest(double *me, int skip_visited) {
     int best = -1; double bd = 1e300;
     for (int i = 0; i < g_ncont; i++) {
@@ -1606,6 +1607,10 @@ static const WrapPreset WRAP_PRESETS[] = {
 #define VWRAP_VEHICLE_OFF    0x3B0   // pawn + this = AFortAthenaVehicle* (NULL if not in vehicle)
 #define VWRAP_MESH_OFF       0x2C0   // vehicle + this = USkeletalMeshComponent* (body mesh)
 
+/* Weapon wrap cached fn ptrs — declared here because vwrap_resolve_fns() references them */
+static uint64_t g_wrap_fn_overlay = 0;   // SetOverlayMaterial vtable fn (weapon mesh vtable)
+static int      g_wrap_fns_ok     = 0;
+
 static int      g_vwrap_on      = 0;   // toggle: vehicle wrap changer active
 static int      g_vwrap_preset  = 0;   // current preset index (shared index into WRAP_PRESETS[])
 static uint64_t g_vwrap_fn_overlay = 0;
@@ -1824,12 +1829,9 @@ static int g_wrap_preset = 0;   // current wrap preset index (0 = Default / clea
 #define WRAP_WEAPON_OFF      0x340   // pawn + this = AFortWeapon* (currently held weapon)
 #define WRAP_MESH_OFF        0x280   // weapon + this = USkeletalMeshComponent* (visual mesh)
 
-// Cached overlay fn ptr — shared with skin changer (same vtable dispatch).
+// Cached overlay fn ptr — declared earlier (before vwrap section) because vwrap references it.
 // We reuse g_skin_fn_overlay once it is resolved; if the skin changer has not run yet,
 // wrap_resolve_fns() does its own resolution from the weapon mesh component vtable.
-static uint64_t g_wrap_fn_overlay = 0;   // SetOverlayMaterial vtable fn (weapon mesh vtable)
-static int      g_wrap_fns_ok     = 0;
-
 static void wrap_resolve_fns(void) {
     if (!g_pawn) return;
     // If the skin changer already resolved the overlay fn, reuse it —
@@ -5646,9 +5648,6 @@ static void no_recoil_tick(void) {
 // ---- Retail BR memory-patch tick functions --------------------------------------------------
 // All write directly to UCharacterMovementComponent or HealthSet fields each tick.
 // No UFunction calls — pure memory writes, works on retail BR build.
-
-static const float speed_vals[] = { 800.0f, 1500.0f, 3000.0f, 6000.0f, 15000.0f };
-#define SPEED_NLEVELS ((int)(sizeof speed_vals / sizeof speed_vals[0]))
 
 static void speed_hack_tick(void) {
     if (!g_speed_hack || !g_ingame || !g_pc) return;
