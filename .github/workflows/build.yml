@@ -8,38 +8,29 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    container:
+      image: openorbisofficial/toolchain:latest
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install build tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld llvm wget unzip git git-lfs make \
-            gcc-multilib libc6-dev-i386
+          apt-get update -qq
+          apt-get install -y -qq make git lld
 
-      - name: Download OpenOrbis toolchain
+      - name: Confirm toolchain
         run: |
-          # Download release zip (wget follows GitHub's redirect properly; curl -L can fail)
-          mkdir -p $HOME/OpenOrbis
-          wget -q --show-progress \
-            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/OpenOrbis-PS4-Toolchain.zip" \
-            -O /tmp/oo.zip
-          file /tmp/oo.zip
-          unzip -q /tmp/oo.zip -d $HOME/OpenOrbis
-          # Find the root that contains bin/ and lib/
-          OO_ROOT=$(find $HOME/OpenOrbis -maxdepth 3 -type d -name "lib" | head -1 | xargs dirname)
-          echo "OO_PS4_TOOLCHAIN=$OO_ROOT" >> $GITHUB_ENV
-          echo "OpenOrbis root: $OO_ROOT"
-          find "$OO_ROOT/lib" -name "*.a" | head -20
-          find "$OO_ROOT/bin" -type f | xargs chmod +x 2>/dev/null || true
+          echo "OO_PS4_TOOLCHAIN=$OO_PS4_TOOLCHAIN"
+          find "$OO_PS4_TOOLCHAIN/lib" -name "*.a" | head -20
+          find "$OO_PS4_TOOLCHAIN/bin" -type f | head -20
 
       - name: Clone and build GoldHEN Plugins SDK
         run: |
-          git clone --depth=1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git $HOME/GoldHEN_SDK
-          cd $HOME/GoldHEN_SDK && make
-          echo GOLDHEN_SDK=$HOME/GoldHEN_SDK >> $GITHUB_ENV
+          git clone --depth=1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git /opt/GoldHEN_SDK
+          cd /opt/GoldHEN_SDK && make
+          echo "GOLDHEN_SDK=/opt/GoldHEN_SDK" >> $GITHUB_ENV
 
       - name: Build PRX
         run: |
