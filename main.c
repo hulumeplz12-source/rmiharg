@@ -7858,10 +7858,10 @@ static void pe_hook(void *self, void *fn, void *params) {
  *   5. For each candidate: attempt Detour_DetourFunction. The first success
  *      wins. This gets us running even without knowing the exact offset.
  * --------------------------------------------------------------------------*/
-#define SCAN_BACK    0x8000ULL   /* search 32 KB before the stale address   */
-#define SCAN_FWD     0x8000ULL   /* and 32 KB after                         */
+#define SCAN_BACK    0xEA30000ULL /* scan from eboot base (full segment)     */
+#define SCAN_FWD     0x8000ULL   /* unused — scan_end capped to eboot_end   */
 #define SCAN_ALIGN   16          /* only check every 16 bytes                */
-#define SCAN_MAX_LOG 64          /* max candidate log lines before quiet     */
+#define SCAN_MAX_LOG 256         /* log more candidates across full segment  */
 
 static int is_prologue(const uint8_t *p) {
     /* 55 48 89 e5 — push rbp; mov rbp,rsp */
@@ -7947,20 +7947,17 @@ static int install_hook(void) {
         logf_("hook: hardcoded address not readable, running scanner");
     }
 
-    /* If hardcoded address failed prologue check, scan for candidates */
+    /* If hardcoded address failed prologue check, scan entire eboot text segment.
+     * Try Detour on each prologue candidate; stop at first success. */
     if (!target) {
-        /* Try a broader scan: for each aligned-16 candidate in the window,
-         * attempt the detour and stop at the first success */
-        const uint64_t eboot_end   = 0xEE30000ULL;
-        uint64_t scan_start = (A_PROCESSEVENT > SCAN_BACK + 0x400000ULL)
-                            ? (A_PROCESSEVENT - SCAN_BACK) & ~(uint64_t)(SCAN_ALIGN-1)
-                            : 0x400000ULL;
-        uint64_t scan_end   = A_PROCESSEVENT + SCAN_FWD;
-        if (scan_end > eboot_end) scan_end = eboot_end;
+        const uint64_t eboot_base = 0x400000ULL;
+        const uint64_t eboot_end  = 0xEE30000ULL;
+        uint64_t scan_start = eboot_base;
+        uint64_t scan_end   = eboot_end;
 
-        logf_("hook: scanning %lx–%lx for ProcessEvent prologue", scan_start, scan_end);
-        int logged = 0;
-        for (uint64_t addr = scan_start; addr < scan_end; addr += SCAN_ALIGN) {
+        logf_("hook: scanning full eboot %lx–%lx for ProcessEvent prologue", scan_start, scan_end);
+        int logged = 0, tried = 0;
+        for (uint64_t addr = scan_start; addr < scan_end && !target; addr += SCAN_ALIGN) {
             if (!readable(addr, 16)) continue;
             const uint8_t *p = (const uint8_t *)addr;
             if (is_bad_byte(p[0])) continue;
@@ -7972,22 +7969,33 @@ static int install_hook(void) {
                       p[8],p[9],p[10],p[11],p[12],p[13],p[14],p[15]);
             }
             logged++;
-            if (!target) target = addr; /* log all, but remember first */
+            /* Try detour on every candidate — first success is ProcessEvent */
+            Detour_Construct(&g_det, DetourMode_x64);
+            tried++;
+            void *stub = Detour_DetourFunction(&g_det, addr, (void *)&pe_hook);
+            if (stub) {
+                target  = addr;
+                g_stub  = stub;
+                logf_("hook: detour succeeded at %lx after %d tries (%d candidates logged)", addr, tried, logged);
+            }
         }
-        logf_("hook: scan done: %d candidates, first=%lx", logged, target);
+        logf_("hook: scan done: %d candidates, tried %d detours, found=%lx", logged, tried, target);
         (void)scan_processevent_address; /* silence unused-function warning */
     }
 
     if (!target) {
-        logf_("hook: no valid prologue found in scan window — cannot hook");
+        logf_("hook: no valid prologue found in full eboot scan — cannot hook");
         return -1;
     }
 
-    Detour_Construct(&g_det, DetourMode_x64);
-    g_stub = Detour_DetourFunction(&g_det, target, (void *)&pe_hook);
     if (!g_stub) {
-        logf_("hook: Detour_DetourFunction failed on %lx", target);
-        return -1;
+        /* hardcoded address was a valid prologue but detour not done yet */
+        Detour_Construct(&g_det, DetourMode_x64);
+        g_stub = Detour_DetourFunction(&g_det, target, (void *)&pe_hook);
+        if (!g_stub) {
+            logf_("hook: Detour_DetourFunction failed on %lx", target);
+            return -1;
+        }
     }
     logf_("hook: detour ok at %lx (stub %p)", target, g_stub);
     logf_("hook: detour ok (stub %p)", g_stub);
