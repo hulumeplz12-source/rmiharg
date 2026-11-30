@@ -93,7 +93,9 @@ jobs:
       - name: Build GoldHEN Plugins SDK
         run: |
           cp -r /tmp/prep/GoldHEN_SDK /opt/GoldHEN_SDK
-          cd /opt/GoldHEN_SDK && make
+          # llvm-ar-10 doesn't support --format=bsd (added in LLVM 11).
+          # Override AR to use GNU ar which does support it.
+          cd /opt/GoldHEN_SDK && make AR=ar
           echo "GOLDHEN_SDK=/opt/GoldHEN_SDK" >> $GITHUB_ENV
 
       - name: Build PRX
