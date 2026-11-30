@@ -92,6 +92,13 @@ extern "C" void imgui_integration_toggle_menu(void)
     s_menu_open = !s_menu_open;
 }
 
+extern "C" int imgui_integration_menu_open(void)
+{
+    // Returns true while menu is open OR still animating (alpha > 0).
+    // main.c's ui_wanted() calls this so draw_ui_on_canvas() runs whenever the ImGui overlay needs it.
+    return s_menu_open || (s_menu_anim > 0.001f);
+}
+
 extern "C" int imgui_integration_animating(void)
 {
     // Animating when anim value is between 0 and 1 (exclusive)

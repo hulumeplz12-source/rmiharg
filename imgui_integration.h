@@ -35,6 +35,10 @@ void imgui_integration_frame(float dt);
 // Toggle the ImGui menu open/closed (call from the button handler in main.c).
 void imgui_integration_toggle_menu(void);
 
+// Returns 1 if the ImGui menu is currently open (or animating open), 0 otherwise.
+// Called by ui_wanted() in main.c so the draw path runs while the menu is visible.
+int imgui_integration_menu_open(void);
+
 // Returns 1 while the menu is animating (slide in/out), 0 otherwise.
 // Matches infinity's imgui_bridge_menu_animating() return value.
 int imgui_integration_animating(void);

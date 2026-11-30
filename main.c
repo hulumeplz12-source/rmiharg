@@ -6904,7 +6904,7 @@ static volatile int g_rendering = 0;
 typedef void (*gvc_draw_t)(void *self, void *viewport, void *canvas);   // Draw(FViewport*, FCanvas*)
 typedef void (*hud_render_t)(void *self);                               // AHUD::PostRender()
 
-static int ui_wanted(void) { return g_menu || (g_ingame && (g_esp || g_esp_plr || g_esp_veh || g_esp_chest)) || (g_cannon_paused && g_need_cannon); }
+static int ui_wanted(void) { return g_menu || imgui_integration_menu_open() || (g_ingame && (g_esp || g_esp_plr || g_esp_veh || g_esp_chest)) || (g_cannon_paused && g_need_cannon); }
 static int ui_mark(void) { return g_draw_t0 && now_ms() - g_draw_t0 < 25000; }
 
 static void draw_watermark(uint64_t cv) {
@@ -8109,102 +8109,35 @@ static int install_hook(void) {
     return 0;
 }
 
-// ---- VideoOut hook: capture framebuffer address for ImGui rasterizer ------------------------------------
-// Two-hook strategy so we catch the framebuffer whether RegisterBuffers fires before or after us:
+// ---- Framebuffer capture: direct mmap at GPU physical base (infinity.prx method) -----------------------
+// infinity.prx does NOT use VideoOut hooks. It maps the PS4 GPU framebuffer directly at the known
+// physical base 0xfc000000 via sceKernelMmap. This works from plugin_load — no waiting for the game
+// to call RegisterBuffers, no flipArg nonsense. The GPU window is mapped by the kernel from boot.
 //
-//  Hook A — sceVideoOutRegisterBuffers: captures buffers[0] on future registrations.
-//            (Fires too late when the game already called it before our plugin loaded.)
-//
-//  Hook B — sceVideoOutSubmitFlip: called every frame with (handle, bufferIndex, flipMode, flipArg).
-//            Fortnite passes the buffer VA as flipArg. We grab it on the FIRST flip and never look again.
-//            This is the guaranteed fallback: even if Hook A misses, Hook B catches it within one frame.
+// sceKernelMmap(addr, len, prot, flags, fd, offset, out)
+//   prot  = 3 (PROT_READ|PROT_WRITE)
+//   flags = 2 (MAP_SHARED) — no MAP_FIXED; let kernel pick VA
+//   fd    = -1
+//   offset= 0xfc000000  (GPU framebuffer physical base, confirmed in infinity binary at offset 0x10928d)
+//   len   = 8MB covers 1080p double-buffered (1920*1080*4*2 = 7.9MB)
 
-typedef int32_t (*vout_regbuf_t)(int32_t, int32_t, void * const *, int32_t,
-                                  const OrbisVideoOutBufferAttribute *);
-typedef int32_t (*vout_flip_t)(int32_t, int32_t, uint32_t, int64_t);
-
-static vout_regbuf_t  g_vout_regbuf_orig = NULL;
-static vout_flip_t    g_vout_flip_orig   = NULL;
-static Detour         g_det_vout;
-static Detour         g_det_flip;
-static int            g_vout_hook_ok = 0;
-
-// Helper: validate a potential framebuffer pointer (must be 8-byte aligned, non-null, in GPU VA range)
-static int fb_ptr_looks_valid(void *p) {
-    uintptr_t a = (uintptr_t)p;
-    return p && (a & 7) == 0 && a >= 0x100000000ULL && a < 0x800000000000ULL;
-}
-
-static int32_t vout_regbuf_hook(int32_t handle, int32_t startIndex,
-                                 void * const *buffers, int32_t numBuffers,
-                                 const OrbisVideoOutBufferAttribute *attribute)
-{
-    int32_t ret = g_vout_regbuf_orig(handle, startIndex, buffers, numBuffers, attribute);
-    if (ret >= 0 && buffers && numBuffers > 0 && !g_imgui_fb_ptr) {
-        void *fb = buffers[0];
-        if (fb_ptr_looks_valid(fb)) {
-            g_imgui_fb_ptr = fb;
-            logf_("vout[RegBuf]: captured fb %p (handle %d, %d bufs)", fb, handle, numBuffers);
-        }
-    }
-    return ret;
-}
-
-static int32_t vout_flip_hook(int32_t handle, int32_t bufferIndex,
-                               uint32_t flipMode, int64_t flipArg)
-{
-    // flipArg on Fortnite CUSA07022 is the buffer VA cast to int64_t.
-    // Capture it once; ignore placeholder values (0, -1, small positive).
-    if (!g_imgui_fb_ptr && flipArg > 0) {
-        void *fb = (void *)(uintptr_t)(uint64_t)flipArg;
-        if (fb_ptr_looks_valid(fb)) {
-            g_imgui_fb_ptr = fb;
-            logf_("vout[Flip]: captured fb %p from flipArg (idx %d, mode %u)", fb, bufferIndex, flipMode);
-        }
-    }
-    return g_vout_flip_orig(handle, bufferIndex, flipMode, flipArg);
-}
+#define GPU_FB_PHYS_BASE   0xfc000000ULL
+#define GPU_FB_MAP_SIZE    (8 * 1024 * 1024)   /* 8 MB -- covers 1080p double buffer */
 
 static void install_videoout_hook(void)
 {
-    OrbisKernelModule mods[256]; size_t n = 0;
-    sceKernelGetModuleList(mods, 256, &n);
-
-    void *fn_reg  = NULL;
-    void *fn_flip = NULL;
-    for (size_t i = 0; i < n; i++) {
-        if (!fn_reg)  sceKernelDlsym(mods[i], "sceVideoOutRegisterBuffers", &fn_reg);
-        if (!fn_flip) sceKernelDlsym(mods[i], "sceVideoOutSubmitFlip",      &fn_flip);
-        if (fn_reg && fn_flip) break;
+    if (g_imgui_fb_ptr) {
+        logf_("fb: already mapped at %p, skipping", g_imgui_fb_ptr);
+        return;
     }
-
-    // Hook A: RegisterBuffers (catches future registrations / re-registrations)
-    if (fn_reg) {
-        Detour_Construct(&g_det_vout, DetourMode_x64);
-        g_vout_regbuf_orig = (vout_regbuf_t)Detour_DetourFunction(
-            &g_det_vout, (uint64_t)fn_reg, (void *)&vout_regbuf_hook);
-        if (g_vout_regbuf_orig) {
-            g_vout_hook_ok = 1;
-            logf_("vout[RegBuf]: hooked at %p", fn_reg);
-        } else {
-            logf_("vout[RegBuf]: Detour failed on %p", fn_reg);
-        }
+    void *mapped = NULL;
+    int32_t ret = sceKernelMmap(NULL, GPU_FB_MAP_SIZE, 3 /*RW*/, 2 /*MAP_SHARED*/, -1,
+                                 (off_t)GPU_FB_PHYS_BASE, &mapped);
+    if (ret == 0 && mapped) {
+        g_imgui_fb_ptr = mapped;
+        logf_("fb: mmap GPU phys 0x%llx -> %p OK (infinity method)", GPU_FB_PHYS_BASE, mapped);
     } else {
-        logf_("vout[RegBuf]: not found in %d modules", (int)n);
-    }
-
-    // Hook B: SubmitFlip (guaranteed fallback — fires every frame, catches late-loading case)
-    if (fn_flip) {
-        Detour_Construct(&g_det_flip, DetourMode_x64);
-        g_vout_flip_orig = (vout_flip_t)Detour_DetourFunction(
-            &g_det_flip, (uint64_t)fn_flip, (void *)&vout_flip_hook);
-        if (g_vout_flip_orig) {
-            logf_("vout[Flip]: hooked at %p — will capture fb from first flip", fn_flip);
-        } else {
-            logf_("vout[Flip]: Detour failed on %p", fn_flip);
-        }
-    } else {
-        logf_("vout[Flip]: sceVideoOutSubmitFlip not found in %d modules", (int)n);
+        logf_("fb: sceKernelMmap GPU phys 0x%llx failed 0x%x -- ImGui will not render", GPU_FB_PHYS_BASE, ret);
     }
 }
 
@@ -8711,13 +8644,11 @@ int32_t attr_public plugin_load(int32_t argc, const char *argv[]) {
     // the byte-checked argv read (boot trace A a b) before it could even open the log. Nothing on the load
     // path touches argv any more; the candidate folders below cover every known GoldHEN location.
     bootstrap_fs();
-    // ImGui init: framebuffer pointer is grabbed lazily on first flip via VideoOut hook.
-    // Pass NULL here — imgui_integration_frame() will no-op until g_imgui_fb_ptr is set.
-    imgui_integration_init(NULL, 1920, 1080, 1920);
-    // Hook sceVideoOutRegisterBuffers to capture the game's framebuffer address.
-    // The hook fires when the game registers its render buffers at startup; on the next
-    // draw tick imgui_integration_frame() will see g_imgui_fb_ptr != NULL and init ImGui.
+    // ImGui init: map the GPU framebuffer directly via sceKernelMmap at physical base 0xfc000000.
+    // This is how infinity.prx does it — no VideoOut hooks, no race with the game's display init.
+    // install_videoout_hook() sets g_imgui_fb_ptr; imgui_integration_init then uses it.
     install_videoout_hook();
+    imgui_integration_init(g_imgui_fb_ptr, 1920, 1080, 1920);
     boot_mark('B');
     struct proc_info pi;
     if (sys_sdk_proc_info(&pi) != 0) { logf_("fs: process info unavailable, off"); return 0; }
