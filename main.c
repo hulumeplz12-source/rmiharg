@@ -8109,35 +8109,61 @@ static int install_hook(void) {
     return 0;
 }
 
-// ---- Framebuffer capture: direct mmap at GPU physical base (infinity.prx method) -----------------------
-// infinity.prx does NOT use VideoOut hooks. It maps the PS4 GPU framebuffer directly at the known
-// physical base 0xfc000000 via sceKernelMmap. This works from plugin_load — no waiting for the game
-// to call RegisterBuffers, no flipArg nonsense. The GPU window is mapped by the kernel from boot.
+// ---- Framebuffer capture: hook sceVideoOutRegisterBuffers -----------------------------------------------
+// The game calls sceVideoOutRegisterBuffers(handle, startIndex, addresses[], numBuffers, attr).
+// addresses[0] is the first framebuffer VA — already mapped, ARGB8888, 1920x1080.
+// We hook this symbol via Detour (same way we hook scePadReadState), grab addresses[0] once,
+// then call the original. This is the battle-tested approach used by every GoldHEN overlay plugin.
 //
-// sceKernelMmap(addr, len, prot, flags, fd, offset, out)
-//   prot  = 3 (PROT_READ|PROT_WRITE)
-//   flags = 2 (MAP_SHARED) — no MAP_FIXED; let kernel pick VA
-//   fd    = -1
-//   offset= 0xfc000000  (GPU framebuffer physical base, confirmed in infinity binary at offset 0x10928d)
-//   len   = 8MB covers 1080p double-buffered (1920*1080*4*2 = 7.9MB)
+// Hook is installed at plugin_load from the libSceVideoOut module. The game calls RegisterBuffers
+// during early init, before the first frame, so the pointer is set before ImGui ever needs it.
+// imgui_integration_frame() does a lazy init on the first frame if g_imgui_fb_ptr != NULL.
 
-#define GPU_FB_PHYS_BASE   0xfc000000ULL
-#define GPU_FB_MAP_SIZE    (8 * 1024 * 1024)   /* 8 MB -- covers 1080p double buffer */
+typedef int32_t (*reg_buffers_t)(int32_t, int32_t, void * const *, int32_t, const void *);
+static reg_buffers_t g_reg_buffers_orig = NULL;
+
+static int32_t reg_buffers_hook(int32_t handle, int32_t startIndex,
+                                 void * const *addresses, int32_t numBuffers,
+                                 const void *attr)
+{
+    if (!g_imgui_fb_ptr && addresses && numBuffers > 0 && addresses[0]) {
+        g_imgui_fb_ptr = addresses[0];
+        logf_("fb: RegisterBuffers hook fired — handle %d addr[0]=%p numBufs=%d",
+              handle, addresses[0], numBuffers);
+        // Lazy-init ImGui with this framebuffer (may already be inited with NULL — that's fine,
+        // imgui_integration_frame will re-init on the first frame tick)
+        imgui_integration_init(g_imgui_fb_ptr, 1920, 1080, 1920);
+    }
+    // g_reg_buffers_orig is the trampoline to the real function set up by Detour.
+    // If Detour somehow failed (should not happen), log and return 0 so the game still boots.
+    if (g_reg_buffers_orig)
+        return g_reg_buffers_orig(handle, startIndex, addresses, numBuffers, attr);
+    logf_("fb: hook: g_reg_buffers_orig NULL — game VideoOut call dropped!");
+    return 0;
+}
+
+static Detour g_det_vout;           /* Detour state for the VideoOut hook */
 
 static void install_videoout_hook(void)
 {
-    if (g_imgui_fb_ptr) {
-        logf_("fb: already mapped at %p, skipping", g_imgui_fb_ptr);
+    // Find sceVideoOutRegisterBuffers in any loaded module (libSceVideoOut is always present).
+    OrbisKernelModule mods[256]; size_t n = 0;
+    sceKernelGetModuleList(mods, 256, &n);
+    void *fn = NULL;
+    for (size_t i = 0; i < n && !fn; i++)
+        sceKernelDlsym(mods[i], "sceVideoOutRegisterBuffers", &fn);
+    if (!fn) {
+        logf_("fb: sceVideoOutRegisterBuffers not found in %zu modules — ImGui deferred", n);
         return;
     }
-    void *mapped = NULL;
-    int32_t ret = sceKernelMmap(NULL, GPU_FB_MAP_SIZE, 3 /*RW*/, 2 /*MAP_SHARED*/, -1,
-                                 (off_t)GPU_FB_PHYS_BASE, &mapped);
-    if (ret == 0 && mapped) {
-        g_imgui_fb_ptr = mapped;
-        logf_("fb: mmap GPU phys 0x%llx -> %p OK (infinity method)", GPU_FB_PHYS_BASE, mapped);
+    logf_("fb: found sceVideoOutRegisterBuffers at %p — installing hook", fn);
+    Detour_Construct(&g_det_vout, DetourMode_x64);
+    void *orig = Detour_DetourFunction(&g_det_vout, (uint64_t)fn, (void *)&reg_buffers_hook);
+    if (orig) {
+        g_reg_buffers_orig = (reg_buffers_t)orig;
+        logf_("fb: VideoOut hook installed (orig=%p)", orig);
     } else {
-        logf_("fb: sceKernelMmap GPU phys 0x%llx failed 0x%x -- ImGui will not render", GPU_FB_PHYS_BASE, ret);
+        logf_("fb: Detour_DetourFunction failed on sceVideoOutRegisterBuffers");
     }
 }
 
@@ -8644,11 +8670,13 @@ int32_t attr_public plugin_load(int32_t argc, const char *argv[]) {
     // the byte-checked argv read (boot trace A a b) before it could even open the log. Nothing on the load
     // path touches argv any more; the candidate folders below cover every known GoldHEN location.
     bootstrap_fs();
-    // ImGui init: map the GPU framebuffer directly via sceKernelMmap at physical base 0xfc000000.
-    // This is how infinity.prx does it — no VideoOut hooks, no race with the game's display init.
-    // install_videoout_hook() sets g_imgui_fb_ptr; imgui_integration_init then uses it.
+    // ImGui init: install the VideoOut hook so we capture the framebuffer VA when the game
+    // calls sceVideoOutRegisterBuffers during display init. The hook calls imgui_integration_init
+    // with the real pointer on first fire. We call imgui_integration_init(NULL) here so the
+    // subsystem's width/height/stride are recorded; the actual ImGui context is created lazily
+    // in imgui_integration_frame() on the first frame after g_imgui_fb_ptr becomes non-NULL.
     install_videoout_hook();
-    imgui_integration_init(g_imgui_fb_ptr, 1920, 1080, 1920);
+    imgui_integration_init(NULL, 1920, 1080, 1920);
     boot_mark('B');
     struct proc_info pi;
     if (sys_sdk_proc_info(&pi) != 0) { logf_("fs: process info unavailable, off"); return 0; }
