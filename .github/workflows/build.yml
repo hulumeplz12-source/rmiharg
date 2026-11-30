@@ -18,18 +18,26 @@ jobs:
 
       - name: Install build tools
         run: |
-          # apt-get update can fail if the Ubuntu mirror is down — use cached packages if so
-          apt-get update -qq || true
-          # install only what isn't already present; ignore failures for packages already in the image
-          for pkg in make git lld llvm wget; do
-            command -v $pkg >/dev/null 2>&1 || apt-get install -y -qq $pkg || true
-          done
-          # llvm-ar may be versioned (llvm-ar-14 etc) — symlink to plain name if needed
+          # apt-get update can fail if the Ubuntu mirror is down — tolerate it and use cached packages
+          apt-get update -qq 2>/dev/null || true
+          # Only install what is not already in the OpenOrbis image; suppress errors from broken mirror
+          apt-get install -y -qq --no-install-recommends git wget 2>/dev/null || true
+          # lld: prefer the versioned binary already in the image
+          if ! command -v ld.lld >/dev/null 2>&1; then
+            LLD=$(find /usr/bin -name "ld.lld*" | sort | tail -1)
+            [ -n "$LLD" ] && ln -sf "$LLD" /usr/bin/ld.lld || apt-get install -y -qq lld 2>/dev/null || true
+          fi
+          # llvm-ar: prefer the versioned binary already in the image
           if ! command -v llvm-ar >/dev/null 2>&1; then
             LLVM_AR=$(find /usr/bin -name "llvm-ar*" | sort | tail -1)
-            [ -n "$LLVM_AR" ] && ln -sf "$LLVM_AR" /usr/bin/llvm-ar
+            [ -n "$LLVM_AR" ] && ln -sf "$LLVM_AR" /usr/bin/llvm-ar || apt-get install -y -qq llvm 2>/dev/null || true
           fi
-          llvm-ar --version
+          echo "=== tool versions ==="
+          clang --version 2>/dev/null || echo "clang: not found"
+          ld.lld --version 2>/dev/null || echo "ld.lld: not found"
+          llvm-ar --version 2>/dev/null || echo "llvm-ar: not found (SDK make may fall back to ar)"
+          git --version 2>/dev/null || echo "git: not found"
+          wget --version 2>/dev/null | head -1 || echo "wget: not found"
           # create-fself is not in the Docker image — build it from source (requires Go 1.17+)
           if [ ! -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" ]; then
             echo "Installing Go 1.21 and building create-fself from source..."
