@@ -26,15 +26,18 @@ jobs:
             [ -n "$LLVM_AR" ] && ln -sf "$LLVM_AR" /usr/bin/llvm-ar
           fi
           llvm-ar --version
-          # create-fself is not in the Docker image — build it from source (Go-based tool)
+          # create-fself is not in the Docker image — build it from source (requires Go 1.17+)
           if [ ! -f "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" ]; then
-            echo "Building create-fself from source..."
-            apt-get install -y -qq golang
+            echo "Installing Go 1.21 and building create-fself from source..."
+            wget -q -O /tmp/go.tar.gz https://go.dev/dl/go1.21.13.linux-amd64.tar.gz
+            tar -C /usr/local -xzf /tmp/go.tar.gz
+            export PATH="/usr/local/go/bin:$PATH"
+            go version
             git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself-src
             cd /tmp/create-fself-src/cmd/create-fself
             # go.mod has Windows-style replace paths — rewrite with Linux relative paths
             printf 'module create-fself\n\ngo 1.17\n\nrequire (\n\tgithub.com/OpenOrbis/create-fself/pkg/fself v0.0.0-00010101000000-000000000000\n\tgithub.com/OpenOrbis/create-fself/pkg/oelf v0.0.0-00010101000000-000000000000\n)\n\nreplace (\n\tgithub.com/OpenOrbis/create-fself/pkg/fself => ../../pkg/fself\n\tgithub.com/OpenOrbis/create-fself/pkg/oelf => ../../pkg/oelf\n)\n' > go.mod
-            GO111MODULE=on go build -o "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" .
+            go build -o "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" .
             chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
           fi
           "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" --version 2>&1 || echo "create-fself ready"
