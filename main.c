@@ -7615,7 +7615,7 @@ static void pe_hook(void *self, void *fn, void *params) {
     int pn = __atomic_add_fetch(&g_pe_n, 1, __ATOMIC_RELAXED);
     if (pn == 1 || pn == 5000 || pn == 10000 || pn == 15000 || pn == 19999)
         logf_("pe: %d calls (self %lx fn %lx gt %lx)", pn, (uint64_t)self, (uint64_t)fn, g_gt);
-    uint64_t me = (uint64_t)scePthreadSelf(); thread_vote(me);
+    uint64_t me; { OrbisPthread _t = scePthreadSelf(); me = *(uint64_t*)&_t; } thread_vote(me);
     if (!g_in_draw && ui_wanted() && plausible((uint64_t)self) && ui_canvas_self((uint64_t)self)) {
         uint64_t t = now_ms();
         if (t - g_canvas_last >= 8) {                      // any UCanvas draw in this title is a free render slot
@@ -7744,7 +7744,7 @@ static void pad_neutral(OrbisPadData *d) {
     d->leftStick.x = 128; d->leftStick.y = 128;
     d->rightStick.x = 128; d->rightStick.y = 128;
     d->analogButtons.l2 = 0; d->analogButtons.r2 = 0;
-    d->touch.fingers = 0;
+    memset(&d->touch, 0, sizeof(d->touch));  /* touch is uint8_t[] in SDK v0.5.1, no .fingers field */
 }
 static int tapout_active(void) { return g_menu || (g_tapout_until && now_ms() < g_tapout_until); }
 
@@ -7776,6 +7776,9 @@ static int32_t pad_rs_common(int32_t h, OrbisPadData *d, int32_t ext) {
 static int32_t pad_rd_common(int32_t h, OrbisPadData *d, int32_t n, int32_t ext) {
     int32_t r = p_rd_impl ? p_rd_impl(h, d, n, ext) : -1;
     if (r >= 0 && d) {
+        #ifndef ORBIS_PAD_MAX_DATA_NUM
+        #define ORBIS_PAD_MAX_DATA_NUM 64
+        #endif
         int32_t k = (n > 0 && n <= ORBIS_PAD_MAX_DATA_NUM) ? n : 1;
         for (int32_t i = 0; i < k; i++) {
             if (tapout_active()) pad_neutral(d + i);
@@ -7886,8 +7889,7 @@ static int pad_init(void) {
     if (g_pad >= 0) return 1;
     if (!p_readstate) {
         OrbisKernelModule mods[256]; size_t n = 0;
-        int r = sceKernelGetModuleList(mods, 256, &n);
-        if (r != 0) { if (!tried) logf_("pad: sceKernelGetModuleList failed %x", r); tried = 1; return 0; }
+        sceKernelGetModuleList(mods, 256, &n);  /* returns void in SDK v0.5.1 */
         for (size_t i = 0; i < n && !p_readstate; i++) {              // any module that exports the pad API
             void *rs = 0, *gh = 0, *rd = 0, *rse = 0, *rde = 0;
             sceKernelDlsym(mods[i], "scePadReadState", &rs); sceKernelDlsym(mods[i], "scePadGetHandle", &gh);
