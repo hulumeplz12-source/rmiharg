@@ -93,10 +93,13 @@ static struct { uint64_t fn, self; } g_pe_ring[PE_RING];
 static volatile uint32_t g_pe_ri = 0, g_pe_ctr = 1;
 
 // build-specific addresses (eboot.bin, fixed module addresses). Regen: dump_objects.bat + probe_live.bat, see notes/fn_findings.txt
-/* ProcessEvent: 0xAB778 is the eboot.bin FILE OFFSET; at runtime the eboot text maps at 0x400000.
- * Absolute runtime address = eboot base + file offset = 0x400000 + 0xAB778 = 0x4AB778.
- * A_GOBJECTS/A_GENGINE_A are already absolute addresses from the dump (they live in BSS above 0x1C000000). */
-#define A_PROCESSEVENT      0x4AB778ULL    // UObject::ProcessEvent (eboot base 0x400000 + offset 0xAB778)
+/* ProcessEvent: derived from reverse-engineering fortnite_lazyui_0528.sprx.
+ * That PRX calls sceKernelGetModuleInfo("eboot.bin"), stores segments[0].vaddr (= 0x400000)
+ * in a BSS slot, then calls ProcessEvent as: call *(bss_ptr + 0xBAEF90).
+ * So ProcessEvent = 0x400000 + 0xBAEF90 = 0xFAEF90.
+ * Old wrong value 0x4AB778 hit mid-function AVX code (VEX prefix 0xFC) — not a prologue.
+ * A_GOBJECTS/A_GENGINE_A are already absolute addresses from the dump (BSS above 0x1C000000). */
+#define A_PROCESSEVENT      0xFAEF90ULL    // UObject::ProcessEvent (eboot base 0x400000 + offset 0xBAEF90)
 #define A_GENGINE_A         0x1C14F058ULL  // GEngine - updated from dump
 #define A_GENGINE_B         0x1C14F058ULL  // GEngine (same, dump has one value)
 /* A_CLS_* absolute class addresses are build-specific and not in the community dump.
