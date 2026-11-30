@@ -7615,7 +7615,7 @@ static void pe_hook(void *self, void *fn, void *params) {
     int pn = __atomic_add_fetch(&g_pe_n, 1, __ATOMIC_RELAXED);
     if (pn == 1 || pn == 5000 || pn == 10000 || pn == 15000 || pn == 19999)
         logf_("pe: %d calls (self %lx fn %lx gt %lx)", pn, (uint64_t)self, (uint64_t)fn, g_gt);
-    uint64_t me; { OrbisPthread _t = scePthreadSelf(); me = *(uint64_t*)&_t; } thread_vote(me);
+    uint64_t me; { volatile uint64_t _s = 0; me = (uint64_t)&_s; } thread_vote(me); /* scePthreadSelf() returns void in SDK v0.5.1; use stack addr as thread-unique ID */
     if (!g_in_draw && ui_wanted() && plausible((uint64_t)self) && ui_canvas_self((uint64_t)self)) {
         uint64_t t = now_ms();
         if (t - g_canvas_last >= 8) {                      // any UCanvas draw in this title is a free render slot
