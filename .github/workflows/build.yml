@@ -32,9 +32,23 @@ jobs:
             apt-get install -y -qq golang
             git clone --depth=1 https://github.com/OpenOrbis/create-fself.git /tmp/create-fself-src
             cd /tmp/create-fself-src/cmd/create-fself
-            # go.mod has Windows replace directives that break Linux builds — strip them
-            grep -v "^replace" go.mod > go.mod.fixed && mv go.mod.fixed go.mod
-            GO111MODULE=on go mod download
+            # go.mod has Windows-style replace directives pointing to local pkg subdirs
+            # Rewrite them with Linux relative paths (pkg/ lives two levels up from cmd/create-fself/)
+            cat > go.mod << 'GOMOD'
+module create-fself
+
+go 1.17
+
+require (
+	github.com/OpenOrbis/create-fself/pkg/fself v0.0.0-00010101000000-000000000000
+	github.com/OpenOrbis/create-fself/pkg/oelf v0.0.0-00010101000000-000000000000
+)
+
+replace (
+	github.com/OpenOrbis/create-fself/pkg/fself => ../../pkg/fself
+	github.com/OpenOrbis/create-fself/pkg/oelf => ../../pkg/oelf
+)
+GOMOD
             GO111MODULE=on go build -o "$OO_PS4_TOOLCHAIN/bin/linux/create-fself" .
             chmod +x "$OO_PS4_TOOLCHAIN/bin/linux/create-fself"
           fi
