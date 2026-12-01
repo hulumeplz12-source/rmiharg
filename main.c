@@ -8540,7 +8540,11 @@ static void pad_tick(void) {
         // sp==14 is the menu toggle — safe to run on any thread even without ProcessEvent hooked.
         // All other game-side commands require g_hooked (they touch game objects via run_cmd, which can crash).
         int is_menu = (FNS[i].sp == 14);
-        if (c && b == c && prev != c && (!g_menu || is_menu) && (is_menu || ld(&g_hooked))) request(&FNS[i]);
+        if (c && b == c && prev != c && (!g_menu || is_menu) && (is_menu || ld(&g_hooked))) {
+            if (is_menu) logf_("pad: menu toggle combo fired (sp=%d combo=%x hooked=%d fb=%p ready=%d)",
+                               FNS[i].sp, c, ld(&g_hooked), g_imgui_fb_ptr, g_imgui_ready);
+            request(&FNS[i]);
+        }
     }
     prev = b;
 }
@@ -8549,11 +8553,33 @@ static void *worker_thread(void *arg) {
     (void)arg;
     uint64_t next = now_ms() + START_DELAY_US / 1000;
     int hooked_try = 0, checks = 0;
+    // Diagnostic: log once per second regardless of hook state so we can see the thread is alive.
+    static uint64_t diag_next = 0;
     for (;;) {
         sceKernelUsleep(PAD_POLL_MS * 1000);
         // Always poll the pad first — menu toggle (sp==14) must work even before ProcessEvent is hooked
         // and even during the boot-wait period before install_hook() is attempted.
         pad_tick();
+
+        // ---- ImGui frame pump (independent of ProcessEvent hook) ----
+        // imgui_integration_frame() is called here so the menu works even on v05.28 where
+        // the ProcessEvent hook fails and hud_draw() never fires.  It is also called from
+        // draw_ui_on_canvas() (via AHUD::ReceiveDrawHUD) when the hook IS live — that is
+        // fine: the function is cheap and idempotent at 16 ms intervals.
+        // It is a no-op until g_imgui_fb_ptr is set by the VideoOut hook.
+        imgui_integration_frame(PAD_POLL_MS / 1000.0f);
+
+        // Diagnostic: once per second log our state so the user can see what's broken.
+        {
+            uint64_t now = now_ms();
+            if (now >= diag_next) {
+                diag_next = now + 1000;
+                logf_("diag: hooked=%d hooked_try=%d fb=%p imgui_ready=%d",
+                      ld(&g_hooked), hooked_try,
+                      g_imgui_fb_ptr, g_imgui_ready);
+            }
+        }
+
         if (!hooked_try && now_ms() >= next) {
             // v128: the layout gate belongs here, when GObjects and the code are definitely mapped. Retry a
             // few times because a slow boot may still be initialising; refuse only if it never appears.
