@@ -14,6 +14,7 @@
 #include <orbis/Sysmodule.h>
 #include "plugin_common.h"
 #include "imgui_integration.h"
+#include "Syscall.h"
 
 attr_public const char *g_pluginName = "RMiHARG";
 attr_public const char *g_pluginDesc = "RMiHARG — Fortnite overlay plugin";
@@ -8161,10 +8162,11 @@ static void install_videoout_hook(void)
     }
 
     // Scan loaded modules for sceVideoOutRegisterBuffers.
+    // sceKernelDlsym cannot see VideoOut symbols — use sys_dynlib_dlsym (kernel-level) instead.
     OrbisKernelModule mods[256]; size_t n = 0;
     sceKernelGetModuleList(mods, 256, &n);
     for (size_t i = 0; i < n && !fn; i++)
-        sceKernelDlsym(mods[i], "sceVideoOutRegisterBuffers", &fn);
+        sys_dynlib_dlsym((int)mods[i], "sceVideoOutRegisterBuffers", &fn);
     if (!fn) {
         logf_("fb: sceVideoOutRegisterBuffers not found in %zu modules — will retry", n);
         return;
