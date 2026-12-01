@@ -8608,34 +8608,14 @@ static void *worker_thread(void *arg) {
         }
 
         if (!hooked_try && now_ms() >= next) {
-            // v128: the layout gate belongs here, when GObjects and the code are definitely mapped. Retry a
-            // few times because a slow boot may still be initialising; refuse only if it never appears.
-            uint64_t chunks = rd64(A_GOBJECTS);
-            uint64_t c0 = plausible(chunks) ? rd64(chunks) : 0;
-            int layout = plausible(c0) && readable(c0, 65536ULL * 24);
-            int code = readable(A_PROCESSEVENT, 16);
-            if ((!layout || !code) && !g_supported_title) {
-                checks++;
-                if (checks < 8) {
-                    next = now_ms() + 5000;
-                    logf_("build check %d: object table %s, code %s - waiting for the game to initialise",
-                          checks, layout ? "ok" : "missing", code ? "ok" : "missing");
-                    continue;
-                }
-                hooked_try = 1;
-                logf_("build check failed: object table %s, code %s - not installing (this sprx is for the "
-                      "CUSA07022/07669 v05.27 layout)", layout ? "ok" : "missing", code ? "ok" : "missing");
-                continue;
-            }
+            // A_PROCESSEVENT is a v05.27 address. On v05.28 it points to the wrong function.
+            // Detouring the wrong address corrupts execution and kicks the player back to lobby.
+            // Skip the ProcessEvent hook entirely until we have a confirmed v05.28 address.
+            // ImGui overlay runs on the worker thread and does NOT require this hook.
             hooked_try = 1;
-            if (!layout || !code)
-                logf_("build check: object table %s, code %s - known Fortnite title, installing anyway",
-                      layout ? "ok" : "missing", code ? "ok" : "missing");
-            else
-                logf_("build check: object table ok, ProcessEvent target ok");
-            int r = install_hook();
-            if (r == 0) { st(&g_hooked, 1); logf_("ProcessEvent hooked (stub %p)", g_stub); }
-            else logf_("hook failed, pad/socket commands would run on their own thread (can crash): disabled");
+            logf_("hook: ProcessEvent hook DISABLED — A_PROCESSEVENT 0x%lx is v05.27 address, "
+                  "detouring it on v05.28 causes lobby kick. Overlay runs without it.",
+                  (uint64_t)A_PROCESSEVENT);
         }
     }
     return 0;
