@@ -11,6 +11,7 @@
 #include <orbis/UserService.h>
 #include <orbis/_types/pad.h>
 #include <orbis/VideoOut.h>
+#include <orbis/Sysmodule.h>
 #include "plugin_common.h"
 #include "imgui_integration.h"
 
@@ -8143,27 +8144,41 @@ static int32_t reg_buffers_hook(int32_t handle, int32_t startIndex,
 }
 
 static Detour g_det_vout;           /* Detour state for the VideoOut hook */
+static volatile int g_vout_hooked = 0;   /* 1 once the hook is installed */
 
 static void install_videoout_hook(void)
 {
-    // Find sceVideoOutRegisterBuffers in any loaded module (libSceVideoOut is always present).
+    if (ld(&g_vout_hooked)) return;  /* idempotent — safe to call from worker loop */
+
+    void *fn = NULL;
+
+    // Force-load libSceVideoOut if not yet present (may not be loaded at plugin_load time).
+    // ORBIS_SYSMODULE_INTERNAL_VIDEO_OUT = 0x80000022 (from GoldHEN SDK Common.h).
+    // sceSysmoduleLoadModule is idempotent — safe to call even if already loaded.
+    {
+        uint32_t r = sceSysmoduleLoadModuleInternal(0x80000022);
+        logf_("fb: sceSysmoduleLoadModuleInternal(VIDEO_OUT) = 0x%x", r);
+    }
+
+    // Scan loaded modules for sceVideoOutRegisterBuffers.
     OrbisKernelModule mods[256]; size_t n = 0;
     sceKernelGetModuleList(mods, 256, &n);
-    void *fn = NULL;
     for (size_t i = 0; i < n && !fn; i++)
         sceKernelDlsym(mods[i], "sceVideoOutRegisterBuffers", &fn);
     if (!fn) {
-        logf_("fb: sceVideoOutRegisterBuffers not found in %zu modules — ImGui deferred", n);
+        logf_("fb: sceVideoOutRegisterBuffers not found in %zu modules — will retry", n);
         return;
     }
-    logf_("fb: found sceVideoOutRegisterBuffers at %p — installing hook", fn);
+    logf_("fb: found sceVideoOutRegisterBuffers via module scan at %p (%zu mods)", fn, n);
+
     Detour_Construct(&g_det_vout, DetourMode_x64);
     void *orig = Detour_DetourFunction(&g_det_vout, (uint64_t)fn, (void *)&reg_buffers_hook);
     if (orig) {
         g_reg_buffers_orig = (reg_buffers_t)orig;
+        st(&g_vout_hooked, 1);
         logf_("fb: VideoOut hook installed (orig=%p)", orig);
     } else {
-        logf_("fb: Detour_DetourFunction failed on sceVideoOutRegisterBuffers");
+        logf_("fb: Detour_DetourFunction failed on sceVideoOutRegisterBuffers — will retry");
     }
 }
 
@@ -8560,6 +8575,18 @@ static void *worker_thread(void *arg) {
         // Always poll the pad first — menu toggle (sp==14) must work even before ProcessEvent is hooked
         // and even during the boot-wait period before install_hook() is attempted.
         pad_tick();
+
+        // ---- VideoOut hook retry ----
+        // If the hook didn't install at plugin_load (libSceVideoOut not yet loaded),
+        // keep retrying every 5 s until it sticks.  Once g_vout_hooked=1 this is a no-op.
+        if (!ld(&g_vout_hooked)) {
+            static uint64_t vout_retry = 0;
+            uint64_t now_t = now_ms();
+            if (!vout_retry || now_t >= vout_retry) {
+                install_videoout_hook();
+                vout_retry = now_ms() + 5000;
+            }
+        }
 
         // ---- ImGui frame pump (independent of ProcessEvent hook) ----
         // imgui_integration_frame() is called here so the menu works even on v05.28 where
